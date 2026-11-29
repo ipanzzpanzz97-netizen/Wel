@@ -107,7 +107,7 @@ class SecureKeyStoreManager(context: Context) {
         prefs.getBoolean(RISK_ACK_KEY, true)
 
     fun setAcknowledgedDeviceKeyRisk(acknowledged: Boolean) {
-        prefs.edit().putBoolean(RISK_ACK_KEY, acknowledged).apply()
+        prefs.edit().putBoolean(RISK_ACK_KEY, acknowledged).commit()
     }
 
     fun saveProviders(providers: List<AiProviderConfig>) {
@@ -129,7 +129,7 @@ class SecureKeyStoreManager(context: Context) {
                 }
             )
         }
-        appPrefs.edit().putString(PROVIDERS_KEY, arr.toString()).apply()
+        appPrefs.edit().putString(PROVIDERS_KEY, arr.toString()).commit()
     }
 
     fun loadProviders(defaults: List<AiProviderConfig>): List<AiProviderConfig> {
@@ -169,7 +169,7 @@ class SecureKeyStoreManager(context: Context) {
             .putBoolean(PREF_DARK, preferences.darkTheme)
             .putString(PREF_TZ, preferences.timezoneId)
             .putString(PREF_ESC, preferences.escalationMode.name)
-            .apply()
+            .commit()
     }
 
     fun loadPreferences(): PersistedAppPreferences {

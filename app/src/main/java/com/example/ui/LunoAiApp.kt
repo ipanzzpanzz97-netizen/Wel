@@ -460,6 +460,7 @@ fun LunoAiApp(
                                                 state = state,
                                                 keyStoreManager = viewModel.keyStoreManager,
                                                 onSaveLunoKeys = { k, s -> viewModel.saveLunoReadOnlyKeys(k, s) },
+                                                onDeleteLunoKeys = { viewModel.deleteLunoReadOnlyKeys() },
                                                 onRefresh = { viewModel.refreshAllMarketData() }
                                             )
                                         }

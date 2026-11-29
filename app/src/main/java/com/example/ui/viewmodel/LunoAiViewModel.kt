@@ -105,7 +105,9 @@ data class LunoUiState(
     val activeHubSection: HubSection = HubSection.HUB_MENU,
     val showEmaOverlay: Boolean = true,
     val showBollingerOverlay: Boolean = false,
-    val showZonesOverlay: Boolean = true
+    val showZonesOverlay: Boolean = true,
+    val secretRevision: Int = 0,
+    val lunoKeySaveStatus: String? = null
 )
 
 fun defaultProviders(): List<AiProviderConfig> = listOf(
@@ -690,6 +692,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             keyStoreManager.saveProviders(updated)
             state.copy(
                 providers = updated,
+                secretRevision = state.secretRevision + 1,
                 connectionTestStatus = "API Custom '$cleanName' disimpan${if (makePrimary) " dan diaktifkan" else ""}."
             )
         }
@@ -703,6 +706,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             keyStoreManager.saveProviders(updated)
             state.copy(
                 providers = updated,
+                secretRevision = state.secretRevision + 1,
                 connectionTestStatus = "Penyedia custom dipadamkan."
             )
         }
@@ -736,18 +740,61 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveApiKeyForProvider(providerId: String, apiKey: String) {
         keyStoreManager.saveSecret(providerId, apiKey)
-        _uiState.update { it.copy(connectionTestStatus = "Kunci disulitkan & disimpan dalam Android Keystore.") }
+        _uiState.update {
+            it.copy(
+                secretRevision = it.secretRevision + 1,
+                connectionTestStatus = if (it.language == AppLanguage.BM) {
+                    "Kunci disulitkan & disimpan dalam Android Keystore."
+                } else {
+                    "API key encrypted & saved in Android Keystore."
+                }
+            )
+        }
     }
 
     fun deleteApiKeyForProvider(providerId: String) {
         keyStoreManager.deleteSecret(providerId)
-        _uiState.update { it.copy(connectionTestStatus = "Kunci dipadamkan daripada peranti.") }
+        _uiState.update {
+            it.copy(
+                secretRevision = it.secretRevision + 1,
+                connectionTestStatus = if (it.language == AppLanguage.BM) {
+                    "Kunci dipadamkan daripada peranti."
+                } else {
+                    "API key deleted from device."
+                }
+            )
+        }
     }
 
     fun saveLunoReadOnlyKeys(key: String, secret: String) {
         keyStoreManager.saveSecret("luno_ro_key", key)
         keyStoreManager.saveSecret("luno_ro_secret", secret)
+        _uiState.update {
+            it.copy(
+                secretRevision = it.secretRevision + 1,
+                lunoKeySaveStatus = if (it.language == AppLanguage.BM) {
+                    "Kunci Luno Baca-Sahaja berjaya disimpan & disulitkan (${keyStoreManager.getMaskedSecret("luno_ro_key")})."
+                } else {
+                    "Read-only Luno keys saved & encrypted (${keyStoreManager.getMaskedSecret("luno_ro_key")})."
+                }
+            )
+        }
         loadPairDetails(_uiState.value.selectedPair, _uiState.value.selectedTimeframe)
+    }
+
+    fun deleteLunoReadOnlyKeys() {
+        keyStoreManager.deleteSecret("luno_ro_key")
+        keyStoreManager.deleteSecret("luno_ro_secret")
+        _uiState.update {
+            it.copy(
+                secretRevision = it.secretRevision + 1,
+                lunoKeySaveStatus = if (it.language == AppLanguage.BM) {
+                    "Kunci Luno dipadamkan daripada peranti."
+                } else {
+                    "Luno keys deleted from device."
+                }
+            )
+        }
     }
 
     fun testProviderConnection(config: AiProviderConfig) {

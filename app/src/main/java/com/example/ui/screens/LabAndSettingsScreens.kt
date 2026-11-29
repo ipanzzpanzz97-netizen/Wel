@@ -18,17 +18,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.ExperimentEntity
@@ -246,10 +251,20 @@ fun AiSettingsScreen(
 
         // 2. Provider Config Cards (Sorted so active & custom appear cleanly)
         items(state.providers, key = { it.id }) { provider ->
+            val savedSecret = remember(provider.id, state.secretRevision) {
+                keyStoreManager.getSecret(provider.id) ?: ""
+            }
+            val maskedSecret = remember(provider.id, state.secretRevision) {
+                keyStoreManager.getMaskedSecret(provider.id)
+            }
+            val hasSecret = remember(provider.id, state.secretRevision) {
+                keyStoreManager.hasSecret(provider.id)
+            }
             ProviderConfigCard(
                 provider = provider,
-                maskedSecret = keyStoreManager.getMaskedSecret(provider.id),
-                hasSecret = keyStoreManager.hasSecret(provider.id),
+                savedSecret = savedSecret,
+                maskedSecret = maskedSecret,
+                hasSecret = hasSecret,
                 lang = lang,
                 onUpdate = { m, u, en -> onUpdateProvider(provider.id, m, u, en) },
                 onSetRoutine = { onSetRoutineDefault(provider.id) },
@@ -388,6 +403,7 @@ fun AiSettingsScreen(
 @Composable
 private fun ProviderConfigCard(
     provider: AiProviderConfig,
+    savedSecret: String,
     maskedSecret: String,
     hasSecret: Boolean,
     lang: AppLanguage,
@@ -401,7 +417,9 @@ private fun ProviderConfigCard(
 ) {
     var modelText by remember(provider.id, provider.modelId) { mutableStateOf(provider.modelId) }
     var baseUrlText by remember(provider.id, provider.baseUrl) { mutableStateOf(provider.baseUrl) }
-    var keyDraft by remember(provider.id) { mutableStateOf("") }
+    var keyDraft by remember(provider.id, savedSecret) { mutableStateOf(savedSecret) }
+    var showKey by remember(provider.id) { mutableStateOf(false) }
+    var inlineSavedNotice by remember(provider.id) { mutableStateOf<String?>(null) }
     val isActiveRole = provider.isRoutineDefault || provider.isDeepReviewer
 
     InstitutionalCard(
@@ -427,9 +445,14 @@ private fun ProviderConfigCard(
                     )
                 } else {
                     Text(
-                        text = "${if (lang == AppLanguage.BM) "Kunci" else "Key"}: $maskedSecret",
+                        text = if (hasSecret) {
+                            if (lang == AppLanguage.BM) "Tersimpan & Disulitkan: $maskedSecret" else "Saved & Encrypted: $maskedSecret"
+                        } else {
+                            if (lang == AppLanguage.BM) "Belum ada kunci API" else "No API key saved"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (hasSecret) EmeraldVerified else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (hasSecret) EmeraldVerified else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (hasSecret) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }
@@ -468,31 +491,83 @@ private fun ProviderConfigCard(
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = keyDraft,
-                onValueChange = { keyDraft = it },
-                label = { Text(if (lang == AppLanguage.BM) "Masukkan Kunci API Baharu" else "Enter New API Key") },
-                visualTransformation = PasswordVisualTransformation(),
+                onValueChange = {
+                    keyDraft = it
+                    inlineSavedNotice = null
+                },
+                label = { Text(if (lang == AppLanguage.BM) "Kunci API" else "API Key") },
+                placeholder = { Text(if (lang == AppLanguage.BM) "Tampal kunci API di sini" else "Paste API key here") },
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showKey = !showKey }) {
+                        Icon(
+                            imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showKey) "Hide key" else "Show key"
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
+            val isUnchanged = hasSecret && keyDraft.trim() == savedSecret
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
                         onSaveKey(keyDraft)
-                        keyDraft = ""
+                        inlineSavedNotice = if (lang == AppLanguage.BM) {
+                            "Kunci berjaya disimpan & disulitkan."
+                        } else {
+                            "Key saved & encrypted."
+                        }
                     },
-                    enabled = keyDraft.isNotBlank(),
+                    enabled = keyDraft.isNotBlank() && !isUnchanged,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
-                ) { Text(if (lang == AppLanguage.BM) "Simpan Kunci" else "Save Key") }
+                ) {
+                    Text(
+                        if (isUnchanged) {
+                            if (lang == AppLanguage.BM) "Sudah Disimpan" else "Saved"
+                        } else {
+                            if (lang == AppLanguage.BM) "Simpan Kunci" else "Save Key"
+                        }
+                    )
+                }
                 if (hasSecret) {
                     OutlinedButton(
-                        onClick = onDeleteKey,
+                        onClick = {
+                            onDeleteKey()
+                            keyDraft = ""
+                            inlineSavedNotice = null
+                        },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(if (lang == AppLanguage.BM) "Padam Kunci" else "Delete Key")
+                    }
+                }
+            }
+            if (!inlineSavedNotice.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = EmeraldVerified.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = inlineSavedNotice!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldVerified,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -540,11 +615,19 @@ fun DataSourcesScreen(
     state: LunoUiState,
     keyStoreManager: SecureKeyStoreManager,
     onSaveLunoKeys: (String, String) -> Unit,
+    onDeleteLunoKeys: () -> Unit = {},
     onRefresh: () -> Unit
 ) {
     val lang = state.language
-    var lunoKey by remember { mutableStateOf("") }
-    var lunoSecret by remember { mutableStateOf("") }
+    val savedKey = remember(state.secretRevision) { keyStoreManager.getSecret("luno_ro_key") ?: "" }
+    val savedSecret = remember(state.secretRevision) { keyStoreManager.getSecret("luno_ro_secret") ?: "" }
+    val hasSavedLunoKeys = savedKey.isNotBlank() && savedSecret.isNotBlank()
+    val maskedKey = remember(state.secretRevision) { keyStoreManager.getMaskedSecret("luno_ro_key") }
+    val maskedSecret = remember(state.secretRevision) { keyStoreManager.getMaskedSecret("luno_ro_secret") }
+
+    var lunoKey by remember(savedKey) { mutableStateOf(savedKey) }
+    var lunoSecret by remember(savedSecret) { mutableStateOf(savedSecret) }
+    var showSecret by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -621,19 +704,47 @@ fun DataSourcesScreen(
         }
 
         item {
-            InstitutionalCard(accentColor = AmberWarning) {
+            InstitutionalCard(accentColor = if (hasSavedLunoKeys) EmeraldVerified else AmberWarning) {
                 SectionHeaderRow(
                     title = if (lang == AppLanguage.BM) "Kredensial Luno Baca-Sahaja" else "Optional Luno Read-Only Keys",
                     subtitle = if (lang == AppLanguage.BM) "Jangan sesekali beri kebenaran dagangan atau pengeluaran!" else "Never grant trade or withdrawal permissions!",
                     icon = Icons.Filled.Key,
-                    iconTint = AmberWarning
+                    iconTint = if (hasSavedLunoKeys) EmeraldVerified else AmberWarning
                 )
-                Text(
-                    text = "Status Luno Key: ${keyStoreManager.getMaskedSecret("luno_ro_key")}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = (if (hasSavedLunoKeys) EmeraldVerified else MaterialTheme.colorScheme.surfaceVariant).copy(alpha = 0.12f),
+                    border = BorderStroke(
+                        1.dp,
+                        (if (hasSavedLunoKeys) EmeraldVerified else MaterialTheme.colorScheme.outline).copy(alpha = 0.35f)
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hasSavedLunoKeys) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldVerified, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = if (hasSavedLunoKeys) {
+                                if (lang == AppLanguage.BM) {
+                                    "Tersimpan & Disulitkan • Key: $maskedKey • Secret: $maskedSecret"
+                                } else {
+                                    "Saved & Encrypted • Key: $maskedKey • Secret: $maskedSecret"
+                                }
+                            } else {
+                                if (lang == AppLanguage.BM) "Status: Tiada kunci Luno disimpan (mod awam sahaja)" else "Status: No Luno keys saved (public data only)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasSavedLunoKeys) EmeraldVerified else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (hasSavedLunoKeys) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = lunoKey,
                     onValueChange = { lunoKey = it },
@@ -642,29 +753,71 @@ fun DataSourcesScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = lunoSecret,
                     onValueChange = { lunoSecret = it },
                     label = { Text("Luno API Secret (Read-Only)") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showSecret = !showSecret }) {
+                            Icon(
+                                imageVector = if (showSecret) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showSecret) "Hide secret" else "Show secret"
+                            )
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        onSaveLunoKeys(lunoKey, lunoSecret)
-                        lunoKey = ""
-                        lunoSecret = ""
-                    },
-                    enabled = lunoKey.isNotBlank() && lunoSecret.isNotBlank(),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) { Text(if (lang == AppLanguage.BM) "Simpan Kunci Luno Baca-Sahaja" else "Save Read-Only Luno Keys") }
+                val isUnchanged = hasSavedLunoKeys &&
+                    lunoKey.trim() == savedKey &&
+                    lunoSecret.trim() == savedSecret
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onSaveLunoKeys(lunoKey, lunoSecret) },
+                        enabled = lunoKey.isNotBlank() && lunoSecret.isNotBlank() && !isUnchanged,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("save_luno_keys_button")
+                    ) {
+                        Text(
+                            if (isUnchanged) {
+                                if (lang == AppLanguage.BM) "Sudah Disimpan" else "Saved"
+                            } else {
+                                if (lang == AppLanguage.BM) "Simpan Kunci" else "Save Keys"
+                            }
+                        )
+                    }
+                    if (hasSavedLunoKeys) {
+                        OutlinedButton(
+                            onClick = {
+                                onDeleteLunoKeys()
+                                lunoKey = ""
+                                lunoSecret = ""
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("delete_luno_keys_button")
+                        ) {
+                            Text(if (lang == AppLanguage.BM) "Padam" else "Delete")
+                        }
+                    }
+                }
+                if (!state.lunoKeySaveStatus.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = state.lunoKeySaveStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldVerified,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
