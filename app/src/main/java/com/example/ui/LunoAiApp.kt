@@ -80,7 +80,6 @@ import com.example.ui.screens.MarketsScreen
 import com.example.ui.screens.NewsScreen
 import com.example.ui.screens.PaperSimulationScreen
 import com.example.ui.screens.ResearchLabScreen
-import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.LunoAiTheme
 import com.example.ui.viewmodel.HubSection
@@ -158,46 +157,36 @@ fun LunoAiApp(
                             title = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Surface(
-                                        color = CyanInfo.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, CyanInfo.copy(alpha = 0.45f)),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(EmeraldVerified)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "LUNO AI",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(EmeraldVerified)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = "LUNO AI",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
 
                                     Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
                                         Text(
-                                            text = "${state.selectedPair} • GEN9",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = CyanInfo,
+                                            text = state.selectedPair,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
@@ -215,23 +204,23 @@ fun LunoAiApp(
                                 }
                                 Surface(
                                     modifier = Modifier
-                                        .padding(end = 10.dp)
+                                        .padding(end = 12.dp)
                                         .clickable {
                                             viewModel.setLanguage(
                                                 if (state.language == AppLanguage.BM) AppLanguage.EN else AppLanguage.BM
                                             )
                                         }
                                         .testTag("top_language_toggle"),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                                    shape = RoundedCornerShape(10.dp)
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text(
                                         text = state.language.code,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
                             },
@@ -239,26 +228,13 @@ fun LunoAiApp(
                                 containerColor = MaterialTheme.colorScheme.surface
                             )
                         )
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = LunoStrings.researchOnlyBanner(state.language),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                     }
                 },
                 bottomBar = {
                     if (!isExpanded) {
                         Column {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 0.dp
@@ -284,9 +260,9 @@ fun LunoAiApp(
                                             )
                                         },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = CyanInfo,
-                                            selectedTextColor = CyanInfo,
-                                            indicatorColor = CyanInfo.copy(alpha = 0.14f),
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                         ),
@@ -320,9 +296,9 @@ fun LunoAiApp(
                                     },
                                     label = { Text(tab.label(state.language), maxLines = 1) },
                                     colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = CyanInfo,
-                                        selectedTextColor = CyanInfo,
-                                        indicatorColor = CyanInfo.copy(alpha = 0.14f)
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                                     ),
                                     modifier = Modifier.testTag("rail_${tab.route}")
                                 )
@@ -378,7 +354,8 @@ fun LunoAiApp(
                                         onToggleEma = { viewModel.toggleEmaOverlay() },
                                         onToggleBollinger = { viewModel.toggleBollingerOverlay() },
                                         onToggleZones = { viewModel.toggleZonesOverlay() },
-                                        onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) }
+                                        onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) },
+                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) }
                                     )
                                 }
 
@@ -386,8 +363,11 @@ fun LunoAiApp(
                                     AiResearchScreen(
                                         state = state,
                                         onSelectMode = { viewModel.setOperatingMode(it) },
+                                        onSelectProvider = { viewModel.selectQuickAiEngine(it) },
+                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) },
                                         onRunRoutine = { q -> viewModel.runAiAnalysis(q, forceDeepReview = false) },
                                         onRunDeep = { q -> viewModel.runAiAnalysis(q, forceDeepReview = true) },
+                                        onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) },
                                         onRegisterForecast = { dir, targetPct, invPct, hrs ->
                                             viewModel.registerForecastFromCurrentContext(dir, targetPct, invPct, hrs)
                                         }
@@ -459,6 +439,10 @@ fun LunoAiApp(
                                                 onToggleTheme = { viewModel.toggleTheme() },
                                                 onSetTimezone = { viewModel.setTimezone(it) },
                                                 onSetEscalationMode = { viewModel.setEscalationMode(it) },
+                                                onAddCustomProvider = { name, type, url, model, key, primary ->
+                                                    viewModel.addCustomProvider(name, type, url, model, key, primary)
+                                                },
+                                                onDeleteCustomProvider = { viewModel.deleteCustomProvider(it) },
                                                 onUpdateProvider = { id, m, u, en -> viewModel.updateProviderModelAndUrl(id, m, u, en) },
                                                 onSetRoutineDefault = { viewModel.setProviderAsRoutineDefault(it) },
                                                 onSetDeepReviewer = { viewModel.setProviderAsDeepReviewer(it) },

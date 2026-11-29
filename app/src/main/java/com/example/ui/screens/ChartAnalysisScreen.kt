@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -54,12 +55,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.OutlinedButton
 import com.example.data.model.AppLanguage
 import com.example.data.model.ChartTimeframe
 import com.example.data.model.DataQualityState
@@ -85,11 +89,20 @@ fun ChartAnalysisScreen(
     onToggleEma: () -> Unit,
     onToggleBollinger: () -> Unit,
     onToggleZones: () -> Unit,
-    onAnalyzeScreenshot: (android.net.Uri, String) -> Unit
+    onAnalyzeScreenshot: (android.net.Uri, String) -> Unit,
+    onOpenApiSettings: () -> Unit = {}
 ) {
     val lang = state.language
     var visionQuestion by remember { mutableStateOf("") }
     var inspectedIndex by remember(state.candles) { mutableStateOf<Int?>(null) }
+
+    val docPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onAnalyzeScreenshot(uri, visionQuestion)
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -385,7 +398,7 @@ fun ChartAnalysisScreen(
         item {
             InstitutionalCard(accentColor = IndigoAccent) {
                 SectionHeaderRow(
-                    title = if (lang == AppLanguage.BM) "Makmal Visi Tangkapan Skrin Carta" else "Chart Screenshot Vision Lab",
+                    title = if (lang == AppLanguage.BM) "Analisis Gambar Carta" else "Chart Image Vision",
                     subtitle = "[IMAGE_ONLY_APPROXIMATION] — bukan bacaan OHLCV tepat",
                     icon = Icons.Filled.ImageSearch,
                     iconTint = IndigoAccent
@@ -393,45 +406,101 @@ fun ChartAnalysisScreen(
                 OutlinedTextField(
                     value = visionQuestion,
                     onValueChange = { visionQuestion = it },
-                    label = { Text(if (lang == AppLanguage.BM) "Soalan tentang imej carta (pilihan)" else "Question about screenshot (optional)") },
+                    label = { Text(if (lang == AppLanguage.BM) "Soalan gambar (pilihan)" else "Image prompt (optional)") },
+                    placeholder = { Text(if (lang == AppLanguage.BM) "cth. Kenal pasti sokongan & rintangan" else "e.g. Identify support & resistance") },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("chart_vision_question_input")
                 )
                 Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    enabled = !state.isRunningVision,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("chart_vision_upload_button")
+
+                state.uploadedChartPreview?.let { previewBmp ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp)
+                    ) {
+                        Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = if (lang == AppLanguage.BM) "Pratonton tangkapan skrin carta" else "Uploaded chart preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (state.isRunningVision) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (lang == AppLanguage.BM) "Menganalisis imej..." else "Analyzing image...")
-                    } else {
-                        Icon(Icons.Filled.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(LunoStrings.uploadChartImage(lang))
+                    Button(
+                        onClick = {
+                            try {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            } catch (_: Exception) {
+                                docPicker.launch(arrayOf("image/*"))
+                            }
+                        },
+                        enabled = !state.isRunningVision,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(48.dp)
+                            .testTag("chart_vision_upload_button")
+                    ) {
+                        if (state.isRunningVision) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (lang == AppLanguage.BM) "Menganalisis..." else "Analyzing...", maxLines = 1)
+                        } else {
+                            Icon(Icons.Filled.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (lang == AppLanguage.BM) "Pilih Gambar" else "Pick Image", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { docPicker.launch(arrayOf("image/*")) },
+                        enabled = !state.isRunningVision,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("chart_vision_file_button")
+                    ) {
+                        Text(if (lang == AppLanguage.BM) "Dari Fail" else "From Files", maxLines = 1)
                     }
                 }
+
                 if (!state.visionAnalysisText.isNullOrBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(12.dp)
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = state.visionAnalysisText,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = state.visionAnalysisText,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (state.visionAnalysisText.contains("Tetapan", ignoreCase = true) ||
+                                state.visionAnalysisText.contains("API", ignoreCase = true)
+                            ) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = onOpenApiSettings,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(if (lang == AppLanguage.BM) "Buka Tetapan API" else "Open API Settings")
+                                }
+                            }
+                        }
                     }
                 }
             }

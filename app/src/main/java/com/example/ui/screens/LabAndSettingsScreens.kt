@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Dataset
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Science
@@ -24,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +73,8 @@ fun AiSettingsScreen(
     onToggleTheme: () -> Unit,
     onSetTimezone: (String) -> Unit,
     onSetEscalationMode: (GeminiEscalationMode) -> Unit,
+    onAddCustomProvider: (String, AiProviderType, String, String, String, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteCustomProvider: (String) -> Unit = {},
     onUpdateProvider: (String, String, String, Boolean) -> Unit,
     onSetRoutineDefault: (String) -> Unit,
     onSetDeepReviewer: (String) -> Unit,
@@ -76,16 +83,187 @@ fun AiSettingsScreen(
     onTestConnection: (AiProviderConfig) -> Unit
 ) {
     val lang = state.language
-    var riskAck by remember { mutableStateOf(keyStoreManager.hasAcknowledgedDeviceKeyRisk()) }
+    var showAddCustomForm by remember { mutableStateOf(false) }
+    var customName by remember { mutableStateOf("") }
+    var customBaseUrl by remember { mutableStateOf("https://api.openai.com/v1") }
+    var customModelId by remember { mutableStateOf("gpt-4o-mini") }
+    var customApiKey by remember { mutableStateOf("") }
+    var customType by remember { mutableStateOf(AiProviderType.CUSTOM) }
+    var customMakePrimary by remember { mutableStateOf(true) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Language, Theme & Timezone
+        // 1. Add Custom AI API Builder (Top & Prominent!)
         item {
-            InstitutionalCard(elevated = true) {
+            InstitutionalCard(accentColor = MaterialTheme.colorScheme.primary, elevated = true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (lang == AppLanguage.BM) "API AI Custom & Pihak Ketiga" else "Custom & Third-Party AI APIs",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (lang == AppLanguage.BM) "Sambung OpenAI, OpenRouter, Groq, DeepSeek atau endpoint sendiri" else "Connect OpenAI, OpenRouter, Groq, DeepSeek or custom endpoints",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showAddCustomForm = !showAddCustomForm },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("toggle_add_custom_api_button")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (showAddCustomForm) (if (lang == AppLanguage.BM) "Tutup" else "Close") else (if (lang == AppLanguage.BM) "Tambah" else "Add"))
+                    }
+                }
+
+                if (showAddCustomForm) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = customName,
+                        onValueChange = { customName = it },
+                        label = { Text(if (lang == AppLanguage.BM) "Nama Penyedia" else "Provider Name") },
+                        placeholder = { Text("cth. Proxy AI Saya / OpenRouter") },
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_api_name_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = customType == AiProviderType.CUSTOM,
+                            onClick = { customType = AiProviderType.CUSTOM },
+                            label = { Text("OpenAI-Compatible") }
+                        )
+                        FilterChip(
+                            selected = customType == AiProviderType.ANTHROPIC,
+                            onClick = { customType = AiProviderType.ANTHROPIC },
+                            label = { Text("Anthropic Claude") }
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = customBaseUrl,
+                        onValueChange = { customBaseUrl = it },
+                        label = { Text("Base URL (HTTPS)") },
+                        placeholder = { Text("https://api.openai.com/v1") },
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_api_url_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customModelId,
+                        onValueChange = { customModelId = it },
+                        label = { Text("Model ID") },
+                        placeholder = { Text("gpt-4o-mini / llama-3.3-70b-versatile") },
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_api_model_input")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customApiKey,
+                        onValueChange = { customApiKey = it },
+                        label = { Text("API Key (Disulitkan Keystore)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_api_key_input")
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = customMakePrimary,
+                            onCheckedChange = { customMakePrimary = it }
+                        )
+                        Text(
+                            text = if (lang == AppLanguage.BM) "Jadikan enjin utama sekarang" else "Set as active primary engine",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onAddCustomProvider(
+                                customName,
+                                customType,
+                                customBaseUrl,
+                                customModelId,
+                                customApiKey,
+                                customMakePrimary
+                            )
+                            customName = ""
+                            customApiKey = ""
+                            showAddCustomForm = false
+                        },
+                        enabled = customBaseUrl.isNotBlank() && customModelId.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_custom_api_button")
+                    ) {
+                        Text(if (lang == AppLanguage.BM) "Simpan API Custom" else "Save Custom API")
+                    }
+                }
+
+                if (!state.connectionTestStatus.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        color = CyanInfo.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.connectionTestStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CyanInfo,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Provider Config Cards (Sorted so active & custom appear cleanly)
+        items(state.providers, key = { it.id }) { provider ->
+            ProviderConfigCard(
+                provider = provider,
+                maskedSecret = keyStoreManager.getMaskedSecret(provider.id),
+                hasSecret = keyStoreManager.hasSecret(provider.id),
+                lang = lang,
+                onUpdate = { m, u, en -> onUpdateProvider(provider.id, m, u, en) },
+                onSetRoutine = { onSetRoutineDefault(provider.id) },
+                onSetDeep = { onSetDeepReviewer(provider.id) },
+                onSaveKey = { onSaveKey(provider.id, it) },
+                onDeleteKey = { onDeleteKey(provider.id) },
+                onDeleteCustom = { onDeleteCustomProvider(provider.id) },
+                onTest = { onTestConnection(provider) }
+            )
+        }
+
+        // 3. Language, Theme & Timezone
+        item {
+            InstitutionalCard {
                 SectionHeaderRow(
                     title = if (lang == AppLanguage.BM) "Bahasa, Tema & Zon Masa" else "Language, Theme & Timezone",
                     icon = Icons.Filled.Language,
@@ -97,18 +275,14 @@ fun AiSettingsScreen(
                             selected = state.language == l,
                             onClick = { onSetLanguage(l) },
                             label = { Text(l.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = CyanInfo.copy(alpha = 0.16f),
-                                selectedLabelColor = CyanInfo
-                            ),
                             modifier = Modifier.testTag("lang_chip_${l.code}")
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -120,7 +294,7 @@ fun AiSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (lang == AppLanguage.BM) "Mod Gelap Terminal (Dark UI)" else "Terminal Dark Mode",
+                            text = if (lang == AppLanguage.BM) "Mod Gelap (Dark UI)" else "Dark Mode",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -144,12 +318,12 @@ fun AiSettingsScreen(
             }
         }
 
-        // 2. Dual-Model Escalation Policy (DeepSeek + Gemini)
+        // 4. Dual-Model Escalation Policy
         item {
             InstitutionalCard(accentColor = IndigoAccent) {
                 SectionHeaderRow(
-                    title = if (lang == AppLanguage.BM) "Polisi Penghalaan Dwi-Model" else "Dual-Model Routing Policy",
-                    subtitle = if (lang == AppLanguage.BM) "Kawal bilakah Gemini Stage-3 dipanggil" else "Control when Gemini Stage-3 is escalated",
+                    title = if (lang == AppLanguage.BM) "Polisi Penghalaan Gemini" else "Gemini Routing Policy",
+                    subtitle = if (lang == AppLanguage.BM) "Pilih sama ada guna API Custom sahaja atau semakan Gemini" else "Use Custom API only or add Gemini review",
                     icon = Icons.Filled.Security,
                     iconTint = IndigoAccent
                 )
@@ -177,7 +351,7 @@ fun AiSettingsScreen(
                         onClick = { onSetEscalationMode(mode) },
                         label = { Text(if (lang == AppLanguage.BM) mode.labelBm else mode.labelEn) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = IndigoAccent.copy(alpha = 0.16f),
+                            selectedContainerColor = IndigoAccent.copy(alpha = 0.14f),
                             selectedLabelColor = IndigoAccent
                         ),
                         modifier = Modifier
@@ -189,71 +363,24 @@ fun AiSettingsScreen(
             }
         }
 
-        // 3. Section 140 APK Key Security Notice
+        // 5. Keystore Security Note
         item {
-            InstitutionalCard(accentColor = AmberWarning) {
+            InstitutionalCard(accentColor = AmberWarning.copy(alpha = 0.6f)) {
                 SectionHeaderRow(
-                    title = if (lang == AppLanguage.BM) "Keselamatan Kunci API Peranti (Seksyen 140)" else "Device API Key Security Notice",
+                    title = if (lang == AppLanguage.BM) "Keselamatan Kunci API (Keystore)" else "API Key Security (Keystore)",
                     icon = Icons.Filled.Key,
                     iconTint = AmberWarning
                 )
                 Text(
                     text = if (lang == AppLanguage.BM) {
-                        "Gemini melalui Firebase AI Logic tidak memerlukan kunci API. Untuk penyedia pihak ketiga (seperti DeepSeek), kunci disulitkan dalam Android Keystore. Namun, kunci pada peranti ujian persendirian masih berisiko jika APK dinyahkompil. Jangan kongsi APK mengandungi kunci peribadi anda."
+                        "Semua kunci API pihak ketiga disulitkan menggunakan Android Keystore AES/GCM pada peranti anda dan tidak pernah dimasukkan ke dalam log atau kod sumber."
                     } else {
-                        "Gemini via Firebase AI Logic requires NO API key. Third-party keys (such as DeepSeek) are encrypted via Android Keystore, but device-side keys remain for personal testing only."
+                        "All third-party API keys are encrypted via Android Keystore AES/GCM on your device and never logged."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = riskAck,
-                        onCheckedChange = {
-                            riskAck = it
-                            keyStoreManager.setAcknowledgedDeviceKeyRisk(it)
-                        },
-                        modifier = Modifier.testTag("device_key_ack_checkbox")
-                    )
-                    Text(
-                        text = if (lang == AppLanguage.BM) "Saya faham risiko kunci pada peranti" else "I understand device key risks",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                if (!state.connectionTestStatus.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Surface(
-                        color = CyanInfo.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = state.connectionTestStatus,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CyanInfo,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
             }
-        }
-
-        // 4. Universal AI Provider Cards
-        items(state.providers, key = { it.id }) { provider ->
-            ProviderConfigCard(
-                provider = provider,
-                maskedSecret = keyStoreManager.getMaskedSecret(provider.id),
-                hasSecret = keyStoreManager.hasSecret(provider.id),
-                canEditSecret = riskAck,
-                onUpdate = { m, u, en -> onUpdateProvider(provider.id, m, u, en) },
-                onSetRoutine = { onSetRoutineDefault(provider.id) },
-                onSetDeep = { onSetDeepReviewer(provider.id) },
-                onSaveKey = { onSaveKey(provider.id, it) },
-                onDeleteKey = { onDeleteKey(provider.id) },
-                onTest = { onTestConnection(provider) }
-            )
         }
     }
 }
@@ -263,22 +390,23 @@ private fun ProviderConfigCard(
     provider: AiProviderConfig,
     maskedSecret: String,
     hasSecret: Boolean,
-    canEditSecret: Boolean,
+    lang: AppLanguage,
     onUpdate: (String, String, Boolean) -> Unit,
     onSetRoutine: () -> Unit,
     onSetDeep: () -> Unit,
     onSaveKey: (String) -> Unit,
     onDeleteKey: () -> Unit,
+    onDeleteCustom: () -> Unit,
     onTest: () -> Unit
 ) {
-    var modelText by remember(provider.id) { mutableStateOf(provider.modelId) }
-    var baseUrlText by remember(provider.id) { mutableStateOf(provider.baseUrl) }
+    var modelText by remember(provider.id, provider.modelId) { mutableStateOf(provider.modelId) }
+    var baseUrlText by remember(provider.id, provider.baseUrl) { mutableStateOf(provider.baseUrl) }
     var keyDraft by remember(provider.id) { mutableStateOf("") }
     val isActiveRole = provider.isRoutineDefault || provider.isDeepReviewer
 
     InstitutionalCard(
-        accentColor = if (isActiveRole) EmeraldVerified else null,
-        elevated = isActiveRole
+        accentColor = if (isActiveRole && provider.enabled) EmeraldVerified else null,
+        elevated = isActiveRole && provider.enabled
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -293,15 +421,15 @@ private fun ProviderConfigCard(
                 )
                 if (provider.providerType == AiProviderType.GEMINI_FIREBASE) {
                     Text(
-                        "Firebase AI Logic + App Check (Tanpa kunci API)",
+                        text = "Firebase AI Logic + App Check",
                         style = MaterialTheme.typography.labelSmall,
                         color = EmeraldVerified
                     )
                 } else {
                     Text(
-                        "Status Kunci: $maskedSecret",
+                        text = "${if (lang == AppLanguage.BM) "Kunci" else "Key"}: $maskedSecret",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (hasSecret) EmeraldVerified else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -325,7 +453,7 @@ private fun ProviderConfigCard(
         )
 
         if (provider.providerType != AiProviderType.GEMINI_FIREBASE) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = baseUrlText,
                 onValueChange = {
@@ -337,13 +465,12 @@ private fun ProviderConfigCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = keyDraft,
                 onValueChange = { keyDraft = it },
-                label = { Text("Kunci API Baharu (Disulitkan Keystore)") },
+                label = { Text(if (lang == AppLanguage.BM) "Masukkan Kunci API Baharu" else "Enter New API Key") },
                 visualTransformation = PasswordVisualTransformation(),
-                enabled = canEditSecret,
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -355,17 +482,17 @@ private fun ProviderConfigCard(
                         onSaveKey(keyDraft)
                         keyDraft = ""
                     },
-                    enabled = canEditSecret && keyDraft.isNotBlank(),
+                    enabled = keyDraft.isNotBlank(),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
-                ) { Text("Simpan Kunci") }
+                ) { Text(if (lang == AppLanguage.BM) "Simpan Kunci" else "Save Key") }
                 if (hasSecret) {
                     OutlinedButton(
                         onClick = onDeleteKey,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Padam Kunci")
+                        Text(if (lang == AppLanguage.BM) "Padam Kunci" else "Delete Key")
                     }
                 }
             }
@@ -373,25 +500,37 @@ private fun ProviderConfigCard(
 
         Spacer(Modifier.height(8.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = provider.isRoutineDefault,
-                onClick = onSetRoutine,
-                label = { Text("Rutin Stage-1") }
-            )
             if (provider.providerType == AiProviderType.GEMINI_FIREBASE) {
                 FilterChip(
                     selected = provider.isDeepReviewer,
                     onClick = onSetDeep,
-                    label = { Text("Pengulas Stage-3") }
+                    label = { Text(if (lang == AppLanguage.BM) "Pengulas Stage-3" else "Stage-3 Reviewer") }
+                )
+            } else {
+                FilterChip(
+                    selected = provider.isRoutineDefault,
+                    onClick = onSetRoutine,
+                    label = { Text(if (lang == AppLanguage.BM) "Jadikan Utama" else "Set Active") }
                 )
             }
             OutlinedButton(
                 onClick = onTest,
                 shape = RoundedCornerShape(10.dp)
-            ) { Text("Uji") }
+            ) { Text(if (lang == AppLanguage.BM) "Uji" else "Test") }
+
+            if (provider.id.startsWith("custom_")) {
+                OutlinedButton(
+                    onClick = onDeleteCustom,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(16.dp), tint = CoralDanger)
+                }
+            }
         }
     }
 }

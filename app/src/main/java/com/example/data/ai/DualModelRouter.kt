@@ -31,7 +31,7 @@ data class RoutingOutcome(
 /**
  * Dual-Model Token-Optimized Router (GEN8.4 Sec 116 & GEN9 Sec 137-138).
  * Stage 0: Deterministic Pre-filter & Data Quality Gate
- * Stage 1: Routine Engine (DeepSeek / configured fast provider)
+ * Stage 1: Routine Engine (DeepSeek / Custom / Any OpenAI or Anthropic provider)
  * Stage 2: Deterministic Escalation Gate
  * Stage 3: Independent Gemini Adversarial Review (Firebase.ai)
  * Stage 4: Deterministic Synthesis preserving disagreements & audit trail
@@ -108,20 +108,24 @@ class DualModelRouter(
             - Return strict JSON with keys: observations (array of strings), interpretations (array of strings), bullishCondition, bullishInvalidation, bearishCondition, bearishInvalidation, neutralCondition, counterarguments (array of strings), riskFactors (array of strings), confidenceLabel, confidenceRationale, auditWhatCouldBeWrong, escalationNeeded (boolean), escalationReason.
         """.trimIndent()
 
-        // STAGE 1: Routine Engine (DeepSeek or configured fast provider)
+        // STAGE 1: Routine Engine (DeepSeek / OpenRouter / OpenAI / Groq / Claude / Custom)
         var routineJson: JSONObject? = null
+        var routineRawFallback: String? = null
         var routineModelLabel = "Enjin Deterministik Sahaja"
         var routineTokens = 0
         var routineError: String? = null
+        var routineSucceeded = false
 
         if (routineProvider != null && routineProvider.enabled && routineProvider.providerType != AiProviderType.GEMINI_FIREBASE) {
             val res = aiClient.callExternalProvider(routineProvider, routineSystemPrompt, evidencePacket)
             routineTokens += res.estimatedTokens
             if (res.success && !res.rawText.isNullOrBlank()) {
+                routineSucceeded = true
                 routineModelLabel = "${routineProvider.displayName} (${routineProvider.modelId})"
                 routineJson = parseJsonSafely(res.rawText)
                 if (routineJson == null) {
-                    routineError = "Respons JSON daripada ${routineProvider.displayName} tidak sah skema."
+                    // Preserve non-JSON custom model output gracefully instead of discarding it
+                    routineRawFallback = res.rawText.trim()
                 }
             } else {
                 routineError = res.errorMessage
@@ -131,7 +135,7 @@ class DualModelRouter(
         // STAGE 2: Deterministic Escalation Gate
         val triggers = mutableListOf<String>()
         if (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) {
-            triggers.add("Permintaan Penyelidikan Mendalam oleh pengguna")
+            triggers.add("Permintaan Analisis Penuh oleh pengguna")
         }
         if (indicators?.regime == MarketRegime.HIGH_VOLATILITY_TRANSITION) {
             triggers.add("Regim volatiliti tinggi dikesan")
@@ -143,17 +147,18 @@ class DualModelRouter(
             triggers.add("Bendera keselamatan suntikan prompt pada suapan berita")
         }
         if (routineJson?.optBoolean("escalationNeeded", false) == true) {
-            triggers.add("Eskalasi dicadang Stage-1: ${routineJson.optString("escalationReason", "Konflik bukti")}")
+            triggers.add("Eskalasi Stage-1: ${routineJson.optString("escalationReason", "Konflik bukti")}")
         }
-        if (routineJson == null && escalationMode != GeminiEscalationMode.OFF) {
-            triggers.add("Enjin rutin pihak ketiga tidak dikonfigurasi/gagal — guna Gemini mengikut polisi")
+        if (!routineSucceeded && escalationMode != GeminiEscalationMode.OFF) {
+            triggers.add("Tiada Stage-1 aktif/berjaya — teruskan semakan Gemini jika tersedia")
         }
 
         val budgetAvailable = geminiCallsToday < geminiDailyLimit
+        val firebaseAvailable = aiClient.isFirebaseAvailable()
         val shouldEscalateToGemini = when (escalationMode) {
             GeminiEscalationMode.OFF -> false
             GeminiEscalationMode.ALWAYS_DEEP -> (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) && budgetAvailable
-            GeminiEscalationMode.RULE_BASED -> triggers.isNotEmpty() && budgetAvailable
+            GeminiEscalationMode.RULE_BASED -> triggers.isNotEmpty() && budgetAvailable && (forceDeepReview || !routineSucceeded || triggers.any { !it.startsWith("Permintaan") })
             GeminiEscalationMode.USER_APPROVAL -> forceDeepReview && budgetAvailable
         }
 
@@ -163,8 +168,10 @@ class DualModelRouter(
         var geminiTokens = 0
         var geminiError: String? = null
 
-        if (shouldEscalateToGemini && geminiProvider.enabled) {
-            val stage1Summary = routineJson?.toString()?.take(1800) ?: "Tiada output Stage-1."
+        if (shouldEscalateToGemini && geminiProvider.enabled && (firebaseAvailable || !routineSucceeded)) {
+            val stage1Summary = routineJson?.toString()?.take(1800)
+                ?: routineRawFallback?.take(1800)
+                ?: "Tiada output Stage-1."
             val geminiPrompt = """
                 Anda ialah Pengulas Skeptikal & Penyelidik Mendalam bebas (Gemini Stage-3, GEN9 Seksyen 137).
                 $langPrompt
@@ -190,7 +197,10 @@ class DualModelRouter(
                     geminiError = "Gagal menghurai JSON berstruktur Gemini."
                 }
             } else {
-                geminiError = gemRes.errorMessage
+                // If custom Stage-1 already succeeded, treat unavailable Firebase Gemini softly rather than a blocking error
+                if (!routineSucceeded) {
+                    geminiError = gemRes.errorMessage
+                }
             }
         }
 
@@ -198,10 +208,11 @@ class DualModelRouter(
         val primaryAiJson = geminiJson ?: routineJson
         val reviewStatus = when {
             geminiJson != null -> "GEMINI-REVIEWED"
+            routineSucceeded -> "CUSTOM / STAGE-1 COMPLETED"
             !budgetAvailable && triggers.isNotEmpty() -> "NOT GEMINI-REVIEWED (Had Bajet Harian)"
-            escalationMode == GeminiEscalationMode.OFF -> "NOT GEMINI-REVIEWED (Mod Dimatikan)"
+            escalationMode == GeminiEscalationMode.OFF -> "STAGE-1 / DETERMINISTIK"
             geminiError != null -> "NOT GEMINI-REVIEWED (Ralat Gemini)"
-            else -> "NOT GEMINI-REVIEWED (Rutin Sahaja)"
+            else -> "DETERMINISTIK SAHAJA"
         }
 
         val escalationReason = when {
@@ -210,7 +221,7 @@ class DualModelRouter(
         }
 
         val observations = buildObservations(ticker, indicators, orderBook, primaryAiJson)
-        val interpretations = buildInterpretations(indicators, setupScore, routineJson, geminiJson)
+        val interpretations = buildInterpretations(indicators, setupScore, routineJson, geminiJson, routineRawFallback, routineModelLabel)
 
         val bullish = ScenarioDetail(
             title = "Senario Kenaikan (Bullish)",
@@ -391,7 +402,9 @@ class DualModelRouter(
         indicators: IndicatorSnapshot?,
         setupScore: SetupScoreBreakdown?,
         routineJson: JSONObject?,
-        geminiJson: JSONObject?
+        geminiJson: JSONObject?,
+        routineRawFallback: String?,
+        routineModelLabel: String
     ): List<EvidenceClaim> {
         val list = mutableListOf<EvidenceClaim>()
         if (setupScore != null) {
@@ -407,7 +420,10 @@ class DualModelRouter(
             list.add(EvidenceClaim(it, EvidenceTag.INFERRED, "Pengelas Regim"))
         }
         extractStringList(routineJson, "interpretations").take(2).forEach {
-            list.add(EvidenceClaim("[Stage-1] $it", EvidenceTag.INFERRED, "Enjin Rutin"))
+            list.add(EvidenceClaim("[Stage-1] $it", EvidenceTag.INFERRED, routineModelLabel))
+        }
+        if (routineJson == null && !routineRawFallback.isNullOrBlank()) {
+            list.add(EvidenceClaim(routineRawFallback.take(1200), EvidenceTag.INFERRED, routineModelLabel))
         }
         extractStringList(geminiJson, "interpretations").take(3).forEach {
             list.add(EvidenceClaim("[Semakan Gemini] $it", EvidenceTag.INFERRED, "Gemini Reviewer"))
@@ -471,7 +487,13 @@ class DualModelRouter(
                 .removePrefix("```")
                 .removeSuffix("```")
                 .trim()
-            JSONObject(trimmed)
+            val startIdx = trimmed.indexOf('{')
+            val endIdx = trimmed.lastIndexOf('}')
+            if (startIdx >= 0 && endIdx > startIdx) {
+                JSONObject(trimmed.substring(startIdx, endIdx + 1))
+            } else {
+                JSONObject(trimmed)
+            }
         } catch (_: Exception) {
             null
         }

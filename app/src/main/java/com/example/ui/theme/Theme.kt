@@ -11,7 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
-    primary = CyanInfo,
+    primary = CyanGlow,
     onPrimary = ObsidianBg,
     primaryContainer = CyanContainerDark,
     onPrimaryContainer = Slate100,
@@ -20,7 +20,7 @@ private val DarkColorScheme = darkColorScheme(
     secondaryContainer = EmeraldContainerDark,
     onSecondaryContainer = EmeraldGlow,
     tertiary = IndigoAccent,
-    onTertiary = ObsidianBg,
+    onTertiary = CrispWhite,
     background = ObsidianBg,
     onBackground = Slate100,
     surface = ObsidianSurface,
@@ -37,8 +37,8 @@ private val DarkColorScheme = darkColorScheme(
 private val LightColorScheme = lightColorScheme(
     primary = CyanPrimaryDark,
     onPrimary = CrispWhite,
-    primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF0C4A6E),
+    primaryContainer = Color(0xFFCCFBF1),
+    onPrimaryContainer = Color(0xFF134E4A),
     secondary = Color(0xFF059669),
     onSecondary = CrispWhite,
     secondaryContainer = Color(0xFFD1FAE5),
@@ -60,8 +60,8 @@ private val LightColorScheme = lightColorScheme(
 
 val AppShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp)
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp)
 )
 
 @Composable

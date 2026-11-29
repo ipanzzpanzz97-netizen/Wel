@@ -3,7 +3,9 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.DualModelRouter
@@ -37,6 +39,7 @@ import com.example.domain.analytics.ForecastEvaluator
 import com.example.domain.analytics.IndicatorEngine
 import com.example.domain.analytics.SetupScoringEngine
 import com.example.domain.quality.QualityAuditReport
+import com.example.security.PersistedAppPreferences
 import com.example.security.PromptInjectionGuard
 import com.example.security.SecureKeyStoreManager
 import kotlinx.coroutines.Dispatchers
@@ -48,10 +51,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
+import java.util.UUID
 
 enum class HubSection {
     HUB_MENU,
@@ -88,6 +88,7 @@ data class LunoUiState(
     val isRunningAi: Boolean = false,
     val aiError: String? = null,
     val latestReport: AnalysisReport? = null,
+    val uploadedChartPreview: Bitmap? = null,
     val visionAnalysisText: String? = null,
     val isRunningVision: Boolean = false,
     val providers: List<AiProviderConfig> = defaultProviders(),
@@ -131,7 +132,7 @@ fun defaultProviders(): List<AiProviderConfig> = listOf(
     AiProviderConfig(
         id = "deepseek_main",
         providerType = AiProviderType.DEEPSEEK,
-        displayName = "DeepSeek API (Routine Engine)",
+        displayName = "DeepSeek API",
         baseUrl = "https://api.deepseek.com/v1",
         modelId = "deepseek-chat",
         enabled = true,
@@ -169,6 +170,14 @@ fun defaultProviders(): List<AiProviderConfig> = listOf(
         baseUrl = "https://api.anthropic.com/v1",
         modelId = "claude-3-5-sonnet-latest",
         enabled = false
+    ),
+    AiProviderConfig(
+        id = "custom_openai",
+        providerType = AiProviderType.CUSTOM,
+        displayName = "Custom OpenAI Endpoint",
+        baseUrl = "https://api.openai.com/v1",
+        modelId = "gpt-4o-mini",
+        enabled = false
     )
 )
 
@@ -176,10 +185,10 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
 
     val keyStoreManager = SecureKeyStoreManager(application)
     private val repository = LunoRepository(application, keyStoreManager)
-    private val aiClient = UniversalAiClient(keyStoreManager)
+    private val aiClient = UniversalAiClient(application, keyStoreManager)
     private val router = DualModelRouter(aiClient)
 
-    private val _uiState = MutableStateFlow(LunoUiState())
+    private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<LunoUiState> = _uiState.asStateFlow()
 
     val forecasts: StateFlow<List<ForecastEntity>> = repository.forecasts
@@ -201,16 +210,39 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
         refreshAllMarketData()
     }
 
+    private fun loadInitialUiState(): LunoUiState {
+        val prefs = keyStoreManager.loadPreferences()
+        val savedProviders = keyStoreManager.loadProviders(defaultProviders())
+        return LunoUiState(
+            language = prefs.language,
+            darkTheme = prefs.darkTheme,
+            timezoneId = prefs.timezoneId,
+            escalationMode = prefs.escalationMode,
+            providers = savedProviders
+        )
+    }
+
+    private fun persistPreferences(state: LunoUiState) {
+        keyStoreManager.savePreferences(
+            PersistedAppPreferences(
+                language = state.language,
+                darkTheme = state.darkTheme,
+                timezoneId = state.timezoneId,
+                escalationMode = state.escalationMode
+            )
+        )
+    }
+
     fun setLanguage(lang: AppLanguage) {
-        _uiState.update { it.copy(language = lang) }
+        _uiState.update { it.copy(language = lang).also(::persistPreferences) }
     }
 
     fun toggleTheme() {
-        _uiState.update { it.copy(darkTheme = !it.darkTheme) }
+        _uiState.update { it.copy(darkTheme = !it.darkTheme).also(::persistPreferences) }
     }
 
     fun setTimezone(tzId: String) {
-        _uiState.update { it.copy(timezoneId = tzId) }
+        _uiState.update { it.copy(timezoneId = tzId).also(::persistPreferences) }
     }
 
     fun setActiveHubSection(section: HubSection) {
@@ -222,7 +254,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setEscalationMode(mode: GeminiEscalationMode) {
-        _uiState.update { it.copy(escalationMode = mode) }
+        _uiState.update { it.copy(escalationMode = mode).also(::persistPreferences) }
     }
 
     fun toggleEmaOverlay() {
@@ -289,7 +321,6 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             val details = repository.fetchPairDetails(pair, timeframe, ticker)
             val indicators = IndicatorEngine.analyze(details.candles, timeframe)
 
-            // Check higher timeframe alignment (1d if viewing intraday)
             val htfAligned = if (timeframe != ChartTimeframe.D1 && details.candles.size >= 30) {
                 val sma20 = indicators?.sma20
                 if (sma20 != null) indicators.latestClose > sma20 else null
@@ -322,6 +353,33 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                     rateLimiterStats = stats
                 )
             }
+        }
+    }
+
+    fun selectQuickAiEngine(providerId: String) {
+        val target = _uiState.value.providers.find { it.id == providerId } ?: return
+        _uiState.update { state ->
+            val updated = if (target.providerType == AiProviderType.GEMINI_FIREBASE) {
+                state.providers.map {
+                    if (it.providerType == AiProviderType.GEMINI_FIREBASE) {
+                        it.copy(enabled = true, isDeepReviewer = it.id == providerId)
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                state.providers.map {
+                    if (it.id == providerId) {
+                        it.copy(enabled = true, isRoutineDefault = true)
+                    } else if (it.providerType != AiProviderType.GEMINI_FIREBASE) {
+                        it.copy(isRoutineDefault = false)
+                    } else {
+                        it
+                    }
+                }
+            }
+            keyStoreManager.saveProviders(updated)
+            state.copy(providers = updated)
         }
     }
 
@@ -388,26 +446,37 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningVision = true, visionAnalysisText = null) }
             val bitmap: Bitmap? = withContext(Dispatchers.IO) {
-                try {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeStream(stream, null, opts)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
+                decodeBitmapSafely(uri)
             }
             if (bitmap == null) {
                 _uiState.update {
-                    it.copy(isRunningVision = false, visionAnalysisText = "Gagal membaca fail imej carta.")
+                    it.copy(
+                        isRunningVision = false,
+                        visionAnalysisText = if (it.language == AppLanguage.BM) {
+                            "Gagal membaca fail imej carta. Cuba pilih fail PNG atau JPG lain."
+                        } else {
+                            "Failed to decode chart image. Please try another PNG or JPG file."
+                        }
+                    )
                 }
                 return@launch
             }
 
-            val result = aiClient.analyzeChartImageWithGemini(
+            _uiState.update { it.copy(uploadedChartPreview = bitmap) }
+
+            val currentState = _uiState.value
+            val activeRoutine = currentState.providers.find {
+                it.isRoutineDefault && it.enabled &&
+                    it.providerType != AiProviderType.GEMINI_FIREBASE &&
+                    it.providerType != AiProviderType.DEEPSEEK &&
+                    keyStoreManager.hasSecret(it.id)
+            }
+            val result = aiClient.analyzeChartImage(
                 bitmap = bitmap,
                 userQuestion = userQuestion,
-                languageCode = _uiState.value.language.code
+                languageCode = currentState.language.code,
+                preferredExternalProvider = if (!aiClient.isFirebaseAvailable()) activeRoutine else null,
+                fallbackExternalProviders = currentState.providers
             )
             repository.logAudit(
                 category = "CHART_VISION",
@@ -423,8 +492,44 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isRunningVision = false,
-                    visionAnalysisText = if (result.success) result.rawText else "Ralat Visi: ${result.errorMessage}"
+                    visionAnalysisText = if (result.success) result.rawText else result.errorMessage
                 )
+            }
+        }
+    }
+
+    private fun decodeBitmapSafely(uri: Uri): Bitmap? {
+        val resolver = getApplication<Application>().contentResolver
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(resolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val maxDim = maxOf(info.size.width, info.size.height)
+                    if (maxDim > 1440) {
+                        val scale = 1440f / maxDim.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / sample > 1440) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            }
+        } catch (_: Exception) {
+            try {
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -535,31 +640,97 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateProviderModelAndUrl(providerId: String, modelId: String, baseUrl: String, enabled: Boolean) {
         _uiState.update { state ->
-            state.copy(
-                providers = state.providers.map {
-                    if (it.id == providerId) it.copy(modelId = modelId.trim(), baseUrl = baseUrl.trim(), enabled = enabled) else it
+            val updated = state.providers.map {
+                if (it.id == providerId) it.copy(modelId = modelId.trim(), baseUrl = baseUrl.trim(), enabled = enabled) else it
+            }
+            keyStoreManager.saveProviders(updated)
+            state.copy(providers = updated)
+        }
+    }
+
+    fun addCustomProvider(
+        displayName: String,
+        providerType: AiProviderType,
+        baseUrl: String,
+        modelId: String,
+        apiKey: String,
+        makePrimary: Boolean
+    ) {
+        val cleanName = displayName.trim().ifBlank { "Custom AI API" }
+        val cleanUrl = baseUrl.trim().let {
+            if (it.isNotBlank() && !it.contains("://")) "https://$it" else it
+        }
+        val cleanModel = modelId.trim().ifBlank { "gpt-4o-mini" }
+        val id = "custom_${UUID.randomUUID().toString().take(8)}"
+
+        if (apiKey.isNotBlank()) {
+            keyStoreManager.saveSecret(id, apiKey)
+        }
+
+        val newProvider = AiProviderConfig(
+            id = id,
+            providerType = providerType,
+            displayName = cleanName,
+            baseUrl = cleanUrl,
+            modelId = cleanModel,
+            enabled = true,
+            isRoutineDefault = makePrimary,
+            isDeepReviewer = false
+        )
+
+        _uiState.update { state ->
+            val baseList = if (makePrimary) {
+                state.providers.map {
+                    if (it.providerType != AiProviderType.GEMINI_FIREBASE) it.copy(isRoutineDefault = false) else it
                 }
+            } else {
+                state.providers
+            }
+            val updated = listOf(newProvider) + baseList
+            keyStoreManager.saveProviders(updated)
+            state.copy(
+                providers = updated,
+                connectionTestStatus = "API Custom '$cleanName' disimpan${if (makePrimary) " dan diaktifkan" else ""}."
+            )
+        }
+    }
+
+    fun deleteCustomProvider(providerId: String) {
+        if (!providerId.startsWith("custom_")) return
+        keyStoreManager.deleteSecret(providerId)
+        _uiState.update { state ->
+            val updated = state.providers.filterNot { it.id == providerId }
+            keyStoreManager.saveProviders(updated)
+            state.copy(
+                providers = updated,
+                connectionTestStatus = "Penyedia custom dipadamkan."
             )
         }
     }
 
     fun setProviderAsRoutineDefault(providerId: String) {
         _uiState.update { state ->
-            state.copy(
-                providers = state.providers.map {
-                    it.copy(isRoutineDefault = it.id == providerId)
+            val updated = state.providers.map {
+                if (it.id == providerId) {
+                    it.copy(enabled = true, isRoutineDefault = true)
+                } else if (it.providerType != AiProviderType.GEMINI_FIREBASE) {
+                    it.copy(isRoutineDefault = false)
+                } else {
+                    it
                 }
-            )
+            }
+            keyStoreManager.saveProviders(updated)
+            state.copy(providers = updated)
         }
     }
 
     fun setProviderAsDeepReviewer(providerId: String) {
         _uiState.update { state ->
-            state.copy(
-                providers = state.providers.map {
-                    it.copy(isDeepReviewer = it.id == providerId)
-                }
-            )
+            val updated = state.providers.map {
+                it.copy(isDeepReviewer = it.id == providerId)
+            }
+            keyStoreManager.saveProviders(updated)
+            state.copy(providers = updated)
         }
     }
 

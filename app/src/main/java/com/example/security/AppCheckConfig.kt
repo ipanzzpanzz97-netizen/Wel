@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -15,10 +16,48 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    return try {
+        if (FirebaseApp.getApps(context).isNotEmpty()) return true
+        val initialized = FirebaseApp.initializeApp(context)
+        if (initialized != null) return true
+
+        val appId = resolveStringRes(context, "google_app_id")
+        val apiKey = resolveStringRes(context, "google_api_key")
+        val projectId = resolveStringRes(context, "project_id")
+        val senderId = resolveStringRes(context, "gcm_defaultSenderId")
+        val bucket = resolveStringRes(context, "google_storage_bucket")
+        if (!appId.isNullOrBlank() && !apiKey.isNullOrBlank()) {
+            val options = FirebaseOptions.Builder()
+                .setApplicationId(appId)
+                .setApiKey(apiKey)
+                .apply {
+                    if (!projectId.isNullOrBlank()) setProjectId(projectId)
+                    if (!senderId.isNullOrBlank()) setGcmSenderId(senderId)
+                    if (!bucket.isNullOrBlank()) setStorageBucket(bucket)
+                }
+                .build()
+            FirebaseApp.initializeApp(context, options)
+            FirebaseApp.getApps(context).isNotEmpty()
+        } else {
+            false
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Firebase initialization error", e)
+        false
+    }
+}
+
+private fun resolveStringRes(context: Context, name: String): String? {
+    val id = context.resources.getIdentifier(name, "string", context.packageName)
+    return if (id != 0) context.getString(id) else null
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!ensureFirebaseInitialized(context)) {
+            Log.w(TAG, "FirebaseApp could not be initialized from resources yet.")
+            return
         }
 
         if (BuildConfig.DEBUG) {
