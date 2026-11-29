@@ -1,0 +1,487 @@
+package com.example.data.ai
+
+import com.example.data.model.AiProviderConfig
+import com.example.data.model.AiProviderType
+import com.example.data.model.AnalysisReport
+import com.example.data.model.AppLanguage
+import com.example.data.model.CanonicalTicker
+import com.example.data.model.ChartTimeframe
+import com.example.data.model.DataQualityState
+import com.example.data.model.EvidenceClaim
+import com.example.data.model.EvidenceTag
+import com.example.data.model.GeminiEscalationMode
+import com.example.data.model.IndicatorSnapshot
+import com.example.data.model.MarketRegime
+import com.example.data.model.NewsItem
+import com.example.data.model.OperatingMode
+import com.example.data.model.OrderBookSnapshot
+import com.example.data.model.ScenarioDetail
+import com.example.data.model.SetupScoreBreakdown
+import org.json.JSONObject
+import java.util.UUID
+
+data class RoutingOutcome(
+    val report: AnalysisReport,
+    val totalTokensEstimated: Int,
+    val geminiWasCalled: Boolean,
+    val routineProviderError: String?,
+    val geminiError: String?
+)
+
+/**
+ * Dual-Model Token-Optimized Router (GEN8.4 Sec 116 & GEN9 Sec 137-138).
+ * Stage 0: Deterministic Pre-filter & Data Quality Gate
+ * Stage 1: Routine Engine (DeepSeek / configured fast provider)
+ * Stage 2: Deterministic Escalation Gate
+ * Stage 3: Independent Gemini Adversarial Review (Firebase.ai)
+ * Stage 4: Deterministic Synthesis preserving disagreements & audit trail
+ */
+class DualModelRouter(
+    private val aiClient: UniversalAiClient
+) {
+    suspend fun executeResearchPipeline(
+        pair: String,
+        timeframe: ChartTimeframe,
+        mode: OperatingMode,
+        language: AppLanguage,
+        userQuestion: String,
+        ticker: CanonicalTicker?,
+        indicators: IndicatorSnapshot?,
+        orderBook: OrderBookSnapshot?,
+        setupScore: SetupScoreBreakdown?,
+        news: List<NewsItem>,
+        dataQuality: DataQualityState,
+        qualityNotes: List<String>,
+        routineProvider: AiProviderConfig?,
+        geminiProvider: AiProviderConfig,
+        escalationMode: GeminiEscalationMode,
+        geminiCallsToday: Int,
+        geminiDailyLimit: Int,
+        forceDeepReview: Boolean
+    ): RoutingOutcome {
+        val start = System.currentTimeMillis()
+        val reportId = "RPT-" + UUID.randomUUID().toString().take(8).uppercase()
+        val nowMs = System.currentTimeMillis()
+
+        // STAGE 0: Hard Data Quality Gate
+        if (dataQuality == DataQualityState.INVALID || dataQuality == DataQualityState.UNAVAILABLE || ticker == null) {
+            val safeReport = buildAbstentionReport(
+                reportId = reportId,
+                mode = mode,
+                nowMs = nowMs,
+                pair = pair,
+                timeframe = timeframe,
+                dataQuality = dataQuality,
+                qualityNotes = qualityNotes,
+                startMs = start
+            )
+            return RoutingOutcome(safeReport, 0, false, null, null)
+        }
+
+        val evidencePacket = buildCompactEvidencePacket(
+            pair = pair,
+            timeframe = timeframe,
+            mode = mode,
+            ticker = ticker,
+            indicators = indicators,
+            orderBook = orderBook,
+            setupScore = setupScore,
+            news = news,
+            dataQuality = dataQuality,
+            qualityNotes = qualityNotes,
+            userQuestion = userQuestion
+        )
+
+        val langPrompt = if (language == AppLanguage.BM) {
+            "Gunakan Bahasa Melayu profesional yang tepat dan mudah difahami. Elakkan kepastian palsu."
+        } else {
+            "Use clear professional English. Avoid false certainty."
+        }
+
+        val routineSystemPrompt = """
+            You are Stage-1 Routine Quantitative & Technical Analyst in LUNO AI (GEN9).
+            $langPrompt
+            Rules:
+            - Do NOT invent prices, candles, or sources outside the evidence packet.
+            - Separate observed facts from interpretations.
+            - Research and educational simulation only; never instruct real-money trades.
+            - Return strict JSON with keys: observations (array of strings), interpretations (array of strings), bullishCondition, bullishInvalidation, bearishCondition, bearishInvalidation, neutralCondition, counterarguments (array of strings), riskFactors (array of strings), confidenceLabel, confidenceRationale, auditWhatCouldBeWrong, escalationNeeded (boolean), escalationReason.
+        """.trimIndent()
+
+        // STAGE 1: Routine Engine (DeepSeek or configured fast provider)
+        var routineJson: JSONObject? = null
+        var routineModelLabel = "Enjin Deterministik Sahaja"
+        var routineTokens = 0
+        var routineError: String? = null
+
+        if (routineProvider != null && routineProvider.enabled && routineProvider.providerType != AiProviderType.GEMINI_FIREBASE) {
+            val res = aiClient.callExternalProvider(routineProvider, routineSystemPrompt, evidencePacket)
+            routineTokens += res.estimatedTokens
+            if (res.success && !res.rawText.isNullOrBlank()) {
+                routineModelLabel = "${routineProvider.displayName} (${routineProvider.modelId})"
+                routineJson = parseJsonSafely(res.rawText)
+                if (routineJson == null) {
+                    routineError = "Respons JSON daripada ${routineProvider.displayName} tidak sah skema."
+                }
+            } else {
+                routineError = res.errorMessage
+            }
+        }
+
+        // STAGE 2: Deterministic Escalation Gate
+        val triggers = mutableListOf<String>()
+        if (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) {
+            triggers.add("Permintaan Penyelidikan Mendalam oleh pengguna")
+        }
+        if (indicators?.regime == MarketRegime.HIGH_VOLATILITY_TRANSITION) {
+            triggers.add("Regim volatiliti tinggi dikesan")
+        }
+        if (dataQuality == DataQualityState.DEGRADED || dataQuality == DataQualityState.STALE || dataQuality == DataQualityState.CONFLICTED) {
+            triggers.add("Status kualiti data ${dataQuality.label}")
+        }
+        if (news.any { it.injectionFlagged }) {
+            triggers.add("Bendera keselamatan suntikan prompt pada suapan berita")
+        }
+        if (routineJson?.optBoolean("escalationNeeded", false) == true) {
+            triggers.add("Eskalasi dicadang Stage-1: ${routineJson.optString("escalationReason", "Konflik bukti")}")
+        }
+        if (routineJson == null && escalationMode != GeminiEscalationMode.OFF) {
+            triggers.add("Enjin rutin pihak ketiga tidak dikonfigurasi/gagal — guna Gemini mengikut polisi")
+        }
+
+        val budgetAvailable = geminiCallsToday < geminiDailyLimit
+        val shouldEscalateToGemini = when (escalationMode) {
+            GeminiEscalationMode.OFF -> false
+            GeminiEscalationMode.ALWAYS_DEEP -> (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) && budgetAvailable
+            GeminiEscalationMode.RULE_BASED -> triggers.isNotEmpty() && budgetAvailable
+            GeminiEscalationMode.USER_APPROVAL -> forceDeepReview && budgetAvailable
+        }
+
+        // STAGE 3: Independent Gemini Adversarial Review
+        var geminiJson: JSONObject? = null
+        var geminiModelUsed: String? = null
+        var geminiTokens = 0
+        var geminiError: String? = null
+
+        if (shouldEscalateToGemini && geminiProvider.enabled) {
+            val stage1Summary = routineJson?.toString()?.take(1800) ?: "Tiada output Stage-1."
+            val geminiPrompt = """
+                Anda ialah Pengulas Skeptikal & Penyelidik Mendalam bebas (Gemini Stage-3, GEN9 Seksyen 137).
+                $langPrompt
+                TUGAS ANDA:
+                1. Semak paket bukti di bawah secara bebas. JANGAN bersetuju secara membuta tuli dengan Stage-1.
+                2. Cari andaian lemah, risiko tersembunyi, hujah berlawanan terkuat, dan apa yang boleh membatalkan tesis.
+                3. DILARANG mencipta angka harga atau lilin yang tiada dalam paket bukti.
+                4. DILARANG memberi arahan dagangan wang sebenar.
+
+                [PAKET BUKTI]
+                $evidencePacket
+
+                [DAPATAN STAGE-1 UNTUK DICABAR]
+                $stage1Summary
+            """.trimIndent()
+
+            val gemRes = aiClient.callStructuredGemini(geminiProvider.modelId, geminiPrompt)
+            geminiTokens += gemRes.estimatedTokens
+            if (gemRes.success && !gemRes.rawText.isNullOrBlank()) {
+                geminiModelUsed = "Gemini (${geminiProvider.modelId})"
+                geminiJson = parseJsonSafely(gemRes.rawText)
+                if (geminiJson == null) {
+                    geminiError = "Gagal menghurai JSON berstruktur Gemini."
+                }
+            } else {
+                geminiError = gemRes.errorMessage
+            }
+        }
+
+        // STAGE 4: Deterministic Synthesis
+        val primaryAiJson = geminiJson ?: routineJson
+        val reviewStatus = when {
+            geminiJson != null -> "GEMINI-REVIEWED"
+            !budgetAvailable && triggers.isNotEmpty() -> "NOT GEMINI-REVIEWED (Had Bajet Harian)"
+            escalationMode == GeminiEscalationMode.OFF -> "NOT GEMINI-REVIEWED (Mod Dimatikan)"
+            geminiError != null -> "NOT GEMINI-REVIEWED (Ralat Gemini)"
+            else -> "NOT GEMINI-REVIEWED (Rutin Sahaja)"
+        }
+
+        val escalationReason = when {
+            triggers.isNotEmpty() -> triggers.joinToString(" • ")
+            else -> "NO_ESCALATION (Keadaan pasaran rutin)"
+        }
+
+        val observations = buildObservations(ticker, indicators, orderBook, primaryAiJson)
+        val interpretations = buildInterpretations(indicators, setupScore, routineJson, geminiJson)
+
+        val bullish = ScenarioDetail(
+            title = "Senario Kenaikan (Bullish)",
+            condition = primaryAiJson?.optString("bullishCondition")?.takeIf { it.isNotBlank() }
+                ?: "Penutupan lilin sah di atas zon rintangan dengan sokongan volum relatif.",
+            invalidation = primaryAiJson?.optString("bullishInvalidation")?.takeIf { it.isNotBlank() }
+                ?: indicators?.supportZoneLow?.let { "Penutupan di bawah sokongan %.2f".format(it) }
+                ?: "Penurunan menembusi sokongan struktur terkini."
+        )
+        val bearish = ScenarioDetail(
+            title = "Senario Penurunan (Bearish)",
+            condition = primaryAiJson?.optString("bearishCondition")?.takeIf { it.isNotBlank() }
+                ?: "Penolakan pada rintangan dan penembusan di bawah sokongan terkini.",
+            invalidation = primaryAiJson?.optString("bearishInvalidation")?.takeIf { it.isNotBlank() }
+                ?: indicators?.resistanceZoneHigh?.let { "Penutupan melepasi rintangan %.2f".format(it) }
+                ?: "Pemulihan struktur Higher High disahkan."
+        )
+        val neutral = ScenarioDetail(
+            title = "Senario Mendatar / Tunggu (Neutral)",
+            condition = primaryAiJson?.optString("neutralCondition")?.takeIf { it.isNotBlank() }
+                ?: "Harga kekal dalam julat sokongan-rintangan sementara volatiliti menyusut.",
+            invalidation = "Pecahan jelas dengan pengesahan penutupan lilin dan volum."
+        )
+
+        val counterargs = extractStringList(geminiJson ?: routineJson, "counterarguments").ifEmpty {
+            listOf(
+                "Corak carta adalah subjektif; lilin semasa belum tentu membentuk aliran berterusan.",
+                "Kecairan buku pesanan Luno boleh ditarik balik serta-merta dan tidak mewakili pasaran global penuh."
+            )
+        }
+
+        val risks = extractStringList(primaryAiJson, "riskFactors").ifEmpty {
+            listOf(
+                "Risiko jurang harga (gap), gelinciran, dan perubahan sentimen makro mengejut.",
+                "Sekiranya sumber OHLCV awam berbeza sebut harga dengan Luno MYR, tukaran mata wang boleh mempengaruhi tahap tepat."
+            )
+        }
+
+        val missing = mutableListOf<String>()
+        if (orderBook == null) missing.add("Buku pesanan Luno tidak tersedia.")
+        if (indicators == null) missing.add("Data lilin OHLCV tidak mencukupi.")
+        if (news.isEmpty()) missing.add("Tiada berita pasaran semasa dimuatkan.")
+        if (routineError != null) missing.add("Stage-1 (${routineProvider?.displayName}): $routineError")
+        if (geminiError != null) missing.add("Stage-3 Gemini: $geminiError")
+
+        val confLabel = primaryAiJson?.optString("confidenceLabel")?.takeIf { it.isNotBlank() }
+            ?: if (dataQuality == DataQualityState.PASS && indicators != null) "Sederhana / Medium" else "Rendah / Low"
+        val confRationale = primaryAiJson?.optString("confidenceRationale")?.takeIf { it.isNotBlank() }
+            ?: "Penilaian berdasarkan liputan penunjuk ${setupScore?.coveragePercent?.toInt() ?: 0}% dan status data ${dataQuality.label}. Label keyakinan bukan kebarangkalian."
+
+        val auditNotes = buildList {
+            primaryAiJson?.optString("auditWhatCouldBeWrong")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            addAll(qualityNotes)
+            add("Penyelidikan & simulasi kertas sahaja — tiada pelaksanaan wang sebenar.")
+        }
+
+        val report = AnalysisReport(
+            reportId = reportId,
+            mode = mode,
+            generatedAtUtcMs = nowMs,
+            pair = pair,
+            timeframe = timeframe,
+            dataQualityState = dataQuality,
+            sourceManifest = listOf(
+                "Luno Ticker/OrderBook (${ticker.exchange})",
+                indicators?.let { "OHLCV ${timeframe.label} (${it.candleCount} lilin)" } ?: "OHLCV Tiada",
+                "Berita Kripto (${news.size} item ditapis)"
+            ),
+            missingData = missing,
+            observations = observations,
+            interpretations = interpretations,
+            bullishScenario = bullish,
+            bearishScenario = bearish,
+            neutralScenario = neutral,
+            riskAndLimitations = risks,
+            counterarguments = counterargs,
+            confidenceLabel = confLabel,
+            confidenceRationale = confRationale,
+            auditNotes = auditNotes,
+            routineModelUsed = routineModelLabel,
+            geminiModelUsed = geminiModelUsed,
+            reviewStatus = reviewStatus,
+            escalationReason = escalationReason,
+            estimatedLatencyMs = System.currentTimeMillis() - start
+        )
+
+        return RoutingOutcome(
+            report = report,
+            totalTokensEstimated = routineTokens + geminiTokens,
+            geminiWasCalled = geminiJson != null,
+            routineProviderError = routineError,
+            geminiError = geminiError
+        )
+    }
+
+    private fun buildCompactEvidencePacket(
+        pair: String,
+        timeframe: ChartTimeframe,
+        mode: OperatingMode,
+        ticker: CanonicalTicker,
+        indicators: IndicatorSnapshot?,
+        orderBook: OrderBookSnapshot?,
+        setupScore: SetupScoreBreakdown?,
+        news: List<NewsItem>,
+        dataQuality: DataQualityState,
+        qualityNotes: List<String>,
+        userQuestion: String
+    ): String {
+        val newsLines = news.take(4).joinToString("\n") {
+            "- [${it.publisher} | ${it.trustTier.labelEn}] ${it.headline}"
+        }
+        return """
+            MODE: ${mode.name}
+            PAIR: $pair (${ticker.baseAsset}/${ticker.quoteAsset}) | EXCHANGE: ${ticker.exchange}
+            DATA_QUALITY: ${dataQuality.label} | NOTES: ${qualityNotes.joinToString("; ")}
+            LUNO_SPOT: last=${ticker.lastPrice}, bid=${ticker.bidPrice}, ask=${ticker.askPrice}, spreadBps=${"%.1f".format(ticker.spreadBps)}, vol24h=${ticker.volume24hBase}
+            ORDERBOOK: ${orderBook?.let { "state=${it.stateLabel}, spreadBps=${"%.1f".format(it.spreadBps)}, imbalance=${"%.2f".format(it.imbalanceRatio)}" } ?: "UNAVAILABLE"}
+            TIMEFRAME: ${timeframe.label} | INDICATORS: ${
+            indicators?.let {
+                "close=${it.latestClose}, rsi14=${it.rsi14?.let { r -> "%.1f".format(r) }}, ema12=${it.ema12?.let { e -> "%.2f".format(e) }}, ema26=${it.ema26?.let { e -> "%.2f".format(e) }}, atr14=${it.atr14?.let { a -> "%.2f".format(a) }}, regime=${it.regime.name}, structure=${it.structureSummary}, patterns=${it.observedPatterns.joinToString()}"
+            } ?: "UNAVAILABLE"
+        }
+            SETUP_SCORE: ${setupScore?.let { "${"%.1f".format(it.totalScore)}/100 (coverage=${it.coveragePercent.toInt()}%, incomplete=${it.isIncomplete})" } ?: "UNAVAILABLE"}
+            RECENT_NEWS:
+            $newsLines
+            USER_QUESTION: ${userQuestion.ifBlank { "Berikan penilaian pasaran berpandukan bukti untuk pasangan ini." }}
+        """.trimIndent()
+    }
+
+    private fun buildObservations(
+        ticker: CanonicalTicker,
+        indicators: IndicatorSnapshot?,
+        orderBook: OrderBookSnapshot?,
+        aiJson: JSONObject?
+    ): List<EvidenceClaim> {
+        val list = mutableListOf<EvidenceClaim>()
+        list.add(
+            EvidenceClaim(
+                text = "Harga terakhir Luno ${ticker.pair}: ${"%.2f".format(ticker.lastPrice)} ${ticker.quoteAsset} (Bid ${"%.2f".format(ticker.bidPrice)} / Ask ${"%.2f".format(ticker.askPrice)}, spread ${"%.1f".format(ticker.spreadBps)} bps).",
+                tag = EvidenceTag.OBSERVED,
+                sourceRef = "Luno Public API"
+            )
+        )
+        if (indicators != null) {
+            list.add(
+                EvidenceClaim(
+                    text = "Struktur ${indicators.timeframe.label}: ${indicators.structureSummary} | Regim: ${indicators.regime.labelBm}.",
+                    tag = EvidenceTag.OBSERVED,
+                    sourceRef = "Enjin Deterministik (${indicators.candleCount} lilin)"
+                )
+            )
+            indicators.rsi14?.let { rsi ->
+                list.add(
+                    EvidenceClaim(
+                        text = "RSI(14) terukur = ${"%.1f".format(rsi)}, ATR(14) = ${indicators.atr14?.let { "%.2f".format(it) } ?: "N/A"}.",
+                        tag = EvidenceTag.OBSERVED,
+                        sourceRef = "Formula Penunjuk"
+                    )
+                )
+            }
+        }
+        if (orderBook != null) {
+            list.add(
+                EvidenceClaim(
+                    text = "Imbangan buku pesanan teratas: ${"%.2f".format(orderBook.imbalanceRatio)} (${orderBook.stateLabel}).",
+                    tag = EvidenceTag.OBSERVED,
+                    sourceRef = "Luno OrderBook Top"
+                )
+            )
+        }
+        extractStringList(aiJson, "observations").take(3).forEach {
+            list.add(EvidenceClaim(it, EvidenceTag.OBSERVED, "Ekstraksi Model"))
+        }
+        return list
+    }
+
+    private fun buildInterpretations(
+        indicators: IndicatorSnapshot?,
+        setupScore: SetupScoreBreakdown?,
+        routineJson: JSONObject?,
+        geminiJson: JSONObject?
+    ): List<EvidenceClaim> {
+        val list = mutableListOf<EvidenceClaim>()
+        if (setupScore != null) {
+            list.add(
+                EvidenceClaim(
+                    text = "Skor Keutamaan Setup: ${"%.1f".format(setupScore.totalScore)}/100 (Liputan bukti ${setupScore.coveragePercent.toInt()}%${if (setupScore.isIncomplete) " — TIDAK LENGKAP" else ""}). Ini bukan kebarangkalian keuntungan.",
+                    tag = EvidenceTag.INFERRED,
+                    sourceRef = "SetupScoringEngine"
+                )
+            )
+        }
+        indicators?.regimeRationale?.let {
+            list.add(EvidenceClaim(it, EvidenceTag.INFERRED, "Pengelas Regim"))
+        }
+        extractStringList(routineJson, "interpretations").take(2).forEach {
+            list.add(EvidenceClaim("[Stage-1] $it", EvidenceTag.INFERRED, "Enjin Rutin"))
+        }
+        extractStringList(geminiJson, "interpretations").take(3).forEach {
+            list.add(EvidenceClaim("[Semakan Gemini] $it", EvidenceTag.INFERRED, "Gemini Reviewer"))
+        }
+        return list
+    }
+
+    private fun buildAbstentionReport(
+        reportId: String,
+        mode: OperatingMode,
+        nowMs: Long,
+        pair: String,
+        timeframe: ChartTimeframe,
+        dataQuality: DataQualityState,
+        qualityNotes: List<String>,
+        startMs: Long
+    ): AnalysisReport {
+        return AnalysisReport(
+            reportId = reportId,
+            mode = mode,
+            generatedAtUtcMs = nowMs,
+            pair = pair,
+            timeframe = timeframe,
+            dataQualityState = dataQuality,
+            sourceManifest = listOf("Pintu Kualiti Data: GAGAL (${dataQuality.label})"),
+            missingData = qualityNotes.ifEmpty { listOf("Data pasaran langsung tidak tersedia atau tidak sah.") },
+            observations = listOf(
+                EvidenceClaim(
+                    "Sistem berhenti pada sempadan bukti yang diketahui kerana kualiti data berada pada status ${dataQuality.label}.",
+                    EvidenceTag.INSUFFICIENT,
+                    "MarketDataQualityGate"
+                )
+            ),
+            interpretations = listOf(
+                EvidenceClaim(
+                    "Tiada kesimpulan arah pasaran boleh dibuat tanpa data harga dan lilin yang disahkan.",
+                    EvidenceTag.UNAVAILABLE,
+                    "Polisi Abstensi GEN9"
+                )
+            ),
+            bullishScenario = ScenarioDetail("Senario Kenaikan", "Tidak dapat dinilai (data tiada)", "Menunggu data sah"),
+            bearishScenario = ScenarioDetail("Senario Penurunan", "Tidak dapat dinilai (data tiada)", "Menunggu data sah"),
+            neutralScenario = ScenarioDetail("Senario Mendatar", "Pegang status pemerhatian sehingga suapan pulih.", "Suapan data kembali FRESH"),
+            riskAndLimitations = listOf("Analisis disekat oleh pintu keselamatan data (Seksyen 120) untuk mengelakkan nilai rekaan."),
+            counterarguments = listOf("Jangan buat andaian pasaran semasa suapan terputus atau lapuk."),
+            confidenceLabel = "Data Tidak Mencukupi / Insufficient",
+            confidenceRationale = "Kegagalan pintu kualiti data menghentikan panggilan AI bagi mengelakkan halusinasi.",
+            auditNotes = qualityNotes + "Dasar P0: Tiada data palsu dipaparkan.",
+            routineModelUsed = "Disekat (Gate P0)",
+            geminiModelUsed = null,
+            reviewStatus = "ABSTAINED (DATA QUALITY GATE)",
+            escalationReason = "Panggilan AI ditahan kerana data tidak sah/tiada.",
+            estimatedLatencyMs = System.currentTimeMillis() - startMs
+        )
+    }
+
+    private fun parseJsonSafely(raw: String): JSONObject? {
+        return try {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            JSONObject(trimmed)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractStringList(json: JSONObject?, key: String): List<String> {
+        if (json == null) return emptyList()
+        val arr = json.optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LUNO AI",
+  "description": "Evidence-governed crypto market intelligence, deterministic technical & quantitative analysis, dual-model AI routing (DeepSeek + Gemini), forecast calibration, and paper simulation platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
