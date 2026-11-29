@@ -48,33 +48,40 @@ class UniversalAiClient(
 ) {
     private val structuredAnalysisSchema = Schema.obj(
         properties = mapOf(
+            "predictedDirection" to Schema.enumeration(
+                values = listOf("NAIK", "TURUN", "MENDATAR"),
+                description = "Expected directional bias"
+            ),
+            "summaryShort" to Schema.string(description = "1-2 short plain sentences directly answering the user"),
+            "targetPrice" to Schema.double(description = "Estimated target price if clear, else 0"),
+            "invalidationPrice" to Schema.double(description = "Key invalidation price if clear, else 0"),
             "observations" to Schema.array(
                 items = Schema.string(),
-                description = "Observed factual statements directly grounded in supplied data"
+                description = "Max 2 short observed factual points"
             ),
             "interpretations" to Schema.array(
                 items = Schema.string(),
-                description = "Analytical interpretations derived from evidence"
+                description = "Max 3 short concise takeaways"
             ),
-            "bullishCondition" to Schema.string(description = "Required condition for bullish scenario"),
-            "bullishInvalidation" to Schema.string(description = "Condition that invalidates bullish scenario"),
-            "bearishCondition" to Schema.string(description = "Required condition for bearish scenario"),
-            "bearishInvalidation" to Schema.string(description = "Condition that invalidates bearish scenario"),
-            "neutralCondition" to Schema.string(description = "Condition for range/neutral scenario"),
+            "bullishCondition" to Schema.string(description = "Short bullish condition"),
+            "bullishInvalidation" to Schema.string(description = "Short bullish invalidation"),
+            "bearishCondition" to Schema.string(description = "Short bearish condition"),
+            "bearishInvalidation" to Schema.string(description = "Short bearish invalidation"),
+            "neutralCondition" to Schema.string(description = "Short range condition"),
             "counterarguments" to Schema.array(
                 items = Schema.string(),
-                description = "Strongest opposing interpretations and failure cases"
+                description = "Max 2 short counterarguments"
             ),
             "riskFactors" to Schema.array(
                 items = Schema.string(),
-                description = "Key market, liquidity, and data-quality risks"
+                description = "Max 2 short key risks"
             ),
             "confidenceLabel" to Schema.enumeration(
                 values = listOf("Tinggi / High", "Sederhana / Medium", "Rendah / Low", "Data Tidak Mencukupi / Insufficient"),
-                description = "Qualitative confidence level, never a probability"
+                description = "Qualitative confidence level"
             ),
-            "confidenceRationale" to Schema.string(description = "Why this confidence label was assigned"),
-            "auditWhatCouldBeWrong" to Schema.string(description = "What could be wrong or missing in this analysis")
+            "confidenceRationale" to Schema.string(description = "1 short sentence explaining confidence"),
+            "auditWhatCouldBeWrong" to Schema.string(description = "1 short sentence on what could fail")
         )
     )
 
@@ -85,6 +92,7 @@ class UniversalAiClient(
                 responseMimeType = "application/json"
                 responseSchema = structuredAnalysisSchema
                 temperature = 0.2f
+                maxOutputTokens = 700
             }
         )
     }
@@ -96,6 +104,7 @@ class UniversalAiClient(
                 responseMimeType = "application/json"
                 responseSchema = structuredAnalysisSchema
                 temperature = 0.2f
+                maxOutputTokens = 700
             }
         )
     }
@@ -105,6 +114,7 @@ class UniversalAiClient(
             modelName = "gemini-3.8-flash",
             generationConfig = generationConfig {
                 temperature = 0.15f
+                maxOutputTokens = 550
             }
         )
     }
@@ -208,20 +218,18 @@ class UniversalAiClient(
         fallbackExternalProviders: List<AiProviderConfig>
     ): AiCallResult {
         val langInstruction = if (languageCode == "BM") {
-            "Jawab dalam Bahasa Melayu profesional yang jelas."
+            "Jawab dalam Bahasa Melayu ringkas, padat & mudah difahami (jimat token, maksimum 4 poin pendek)."
         } else {
-            "Respond in clear professional English."
+            "Respond concisely in simple English (max 4 short bullets, save tokens)."
         }
         val prompt = """
             $langInstruction
-            Anda ialah penganalisis visi carta kripto yang dikawal oleh bukti (GEN9 Seksyen 39 & 73).
-            PERATURAN KETAT:
-            1. Klasifikasikan input (carta lilin, papan pemuka, buku pesanan, atau bukan carta).
-            2. Nyatakan simbol, bursa, dan rangka masa HANYA jika boleh dibaca dengan jelas pada imej. Jika kabur atau terpotong, nyatakan [IMAGE_UNREADABLE] atau [INSTRUMENT_UNVERIFIED].
-            3. Labelkan semua bacaan harga visual sebagai [IMAGE_ONLY_APPROXIMATION]. JANGAN sesekali mendakwa nilai OHLCV tepat daripada piksel.
-            4. Nyatakan struktur pasaran yang kelihatan, zon sokongan/rintangan anggaran, hujah berlawanan, dan syarat pembatalan.
-            5. JANGAN beri arahan dagangan wang sebenar.
-            Soalan pengguna: ${userQuestion.ifBlank { "Analisis struktur carta ini dan nyatakan had ketepatannya." }}
+            Analisis imej carta ini secara ringkas:
+            1. Jangkaan Arah: NAIK / TURUN / MENDATAR + sebab pendek.
+            2. Paras Anggaran [IMAGE_ONLY_APPROXIMATION]: Sokongan & Rintangan utama (atau [IMAGE_UNREADABLE] jika kabur).
+            3. Titik Pembatalan: Paras di mana jangkaan terbatal.
+            4. Risiko Utama: 1 ayat pendek. (Simulasi kajian sahaja, tiada arahan dagangan).
+            Soalan: ${userQuestion.ifBlank { "Adakah carta ini cenderung naik atau turun?" }}
         """.trimIndent()
 
         // Try Firebase AI Logic first if initialized and user hasn't forced an external vision provider
@@ -351,9 +359,10 @@ class UniversalAiClient(
                         put("text", prompt)
                     })
                 }
+                val conciseMaxTokens = config.maxTokens.coerceIn(250, 600)
                 JSONObject().apply {
                     put("model", config.modelId.trim())
-                    put("max_tokens", config.maxTokens)
+                    put("max_tokens", conciseMaxTokens)
                     put("messages", JSONArray().put(JSONObject().apply {
                         put("role", "user")
                         put("content", contentArr)
@@ -372,9 +381,10 @@ class UniversalAiClient(
                         })
                     })
                 }
+                val conciseMaxTokens = config.maxTokens.coerceIn(250, 600)
                 JSONObject().apply {
                     put("model", config.modelId.trim())
-                    put("max_tokens", config.maxTokens)
+                    put("max_tokens", conciseMaxTokens)
                     put("temperature", 0.2)
                     put("messages", JSONArray().put(JSONObject().apply {
                         put("role", "user")
@@ -522,10 +532,11 @@ class UniversalAiClient(
         startMs: Long
     ): AiCallResult {
         return try {
+            val conciseMaxTokens = config.maxTokens.coerceIn(300, 750)
             val requestJson = if (isAnthropic) {
                 JSONObject().apply {
                     put("model", cleanModel)
-                    put("max_tokens", config.maxTokens)
+                    put("max_tokens", conciseMaxTokens)
                     put("system", systemPrompt)
                     put("messages", JSONArray().put(JSONObject().apply {
                         put("role", "user")
@@ -536,7 +547,7 @@ class UniversalAiClient(
                 JSONObject().apply {
                     put("model", cleanModel)
                     put("temperature", config.temperature)
-                    put("max_tokens", config.maxTokens)
+                    put("max_tokens", conciseMaxTokens)
                     put("messages", JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content", systemPrompt))
                         put(JSONObject().put("role", "user").put("content", userPrompt))

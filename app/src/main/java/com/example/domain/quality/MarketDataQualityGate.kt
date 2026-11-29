@@ -103,7 +103,7 @@ object MarketDataQualityGate {
         val tickerAgeSec = ticker?.let { ((nowUtcMs - it.eventTimestampUtcMs).coerceAtLeast(0L)) / 1000L } ?: -1L
 
         val latestCandleAgeMs = (nowUtcMs - sortedValid.last().openTimeUtcMs).coerceAtLeast(0L)
-        val maxAllowedCandleAgeMs = timeframe.lunoSeconds * 1000L * 4L
+        val maxAllowedCandleAgeMs = maxOf(timeframe.lunoSeconds * 1000L * 4L, 600_000L)
 
         if (rejected > 0) notes.add("$rejected lilin ditolak kerana ralat OHLCV.")
         if (duplicates > 0) notes.add("$duplicates cap masa pendua ditapis.")

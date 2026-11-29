@@ -93,20 +93,31 @@ class DualModelRouter(
         )
 
         val langPrompt = if (language == AppLanguage.BM) {
-            "Gunakan Bahasa Melayu profesional yang tepat dan mudah difahami. Elakkan kepastian palsu."
+            "Gunakan Bahasa Melayu ringkas, mudah difahami & jimat token. Maksimum 12-15 patah perkataan per poin."
         } else {
-            "Use clear professional English. Avoid false certainty."
+            "Use brief, easy-to-understand English to save tokens. Max 12-15 words per bullet."
         }
 
-        val routineSystemPrompt = """
-            You are Stage-1 Routine Quantitative & Technical Analyst in LUNO AI (GEN9).
-            $langPrompt
-            Rules:
-            - Do NOT invent prices, candles, or sources outside the evidence packet.
-            - Separate observed facts from interpretations.
-            - Research and educational simulation only; never instruct real-money trades.
-            - Return strict JSON with keys: observations (array of strings), interpretations (array of strings), bullishCondition, bullishInvalidation, bearishCondition, bearishInvalidation, neutralCondition, counterarguments (array of strings), riskFactors (array of strings), confidenceLabel, confidenceRationale, auditWhatCouldBeWrong, escalationNeeded (boolean), escalationReason.
-        """.trimIndent()
+        val firebaseAvailable = aiClient.isFirebaseAvailable()
+        val geminiReviewerActive = firebaseAvailable && geminiProvider.enabled && escalationMode != GeminiEscalationMode.OFF
+
+        val routineSystemPrompt = if (geminiReviewerActive) {
+            """
+                You are a concise Crypto Market Analyst in LUNO AI.
+                $langPrompt
+                Rules: Use ONLY supplied numbers; no trade advice; be super brief and direct.
+                Return strict JSON ONLY with keys:
+                predictedDirection ("NAIK"|"TURUN"|"MENDATAR"), summaryShort (1-2 short sentences), targetPrice (number), invalidationPrice (number), observations (max 2 short items), interpretations (max 3 short items), bullishCondition, bullishInvalidation, bearishCondition, bearishInvalidation, neutralCondition, counterarguments (max 2 short items), riskFactors (max 2 short items), confidenceLabel, confidenceRationale (1 short sentence), auditWhatCouldBeWrong (1 short sentence), escalationNeeded (boolean), escalationReason.
+            """.trimIndent()
+        } else {
+            """
+                You are a concise Crypto Market Analyst in LUNO AI.
+                $langPrompt
+                Rules: Answer directly & briefly using ONLY supplied numbers; no trade advice; save tokens.
+                Return strict JSON ONLY with keys:
+                predictedDirection ("NAIK"|"TURUN"|"MENDATAR"), summaryShort (1-2 short sentences), targetPrice (number), invalidationPrice (number), observations (max 2 short items), interpretations (max 3 short items), bullishCondition, bullishInvalidation, bearishCondition, bearishInvalidation, neutralCondition, counterarguments (max 2 short items), riskFactors (max 2 short items), confidenceLabel, confidenceRationale (1 short sentence), auditWhatCouldBeWrong (1 short sentence).
+            """.trimIndent()
+        }
 
         // STAGE 1: Routine Engine (DeepSeek / OpenRouter / OpenAI / Groq / Claude / Custom)
         var routineJson: JSONObject? = null
@@ -154,8 +165,7 @@ class DualModelRouter(
         }
 
         val budgetAvailable = geminiCallsToday < geminiDailyLimit
-        val firebaseAvailable = aiClient.isFirebaseAvailable()
-        val shouldEscalateToGemini = when (escalationMode) {
+        val shouldEscalateToGemini = geminiReviewerActive && when (escalationMode) {
             GeminiEscalationMode.OFF -> false
             GeminiEscalationMode.ALWAYS_DEEP -> (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) && budgetAvailable
             GeminiEscalationMode.RULE_BASED -> triggers.isNotEmpty() && budgetAvailable && (forceDeepReview || !routineSucceeded || triggers.any { !it.startsWith("Permintaan") })
@@ -168,7 +178,7 @@ class DualModelRouter(
         var geminiTokens = 0
         var geminiError: String? = null
 
-        if (shouldEscalateToGemini && geminiProvider.enabled && (firebaseAvailable || !routineSucceeded)) {
+        if (shouldEscalateToGemini) {
             val stage1Summary = routineJson?.toString()?.take(1800)
                 ?: routineRawFallback?.take(1800)
                 ?: "Tiada output Stage-1."
@@ -208,16 +218,19 @@ class DualModelRouter(
         val primaryAiJson = geminiJson ?: routineJson
         val reviewStatus = when {
             geminiJson != null -> "GEMINI-REVIEWED"
-            routineSucceeded -> "CUSTOM / STAGE-1 COMPLETED"
+            routineSucceeded && geminiReviewerActive -> "STAGE-1 SELESAI (${routineProvider?.displayName ?: "AI"})"
+            routineSucceeded -> "ANALISIS SELESAI (${routineProvider?.displayName ?: "Custom AI"})"
             !budgetAvailable && triggers.isNotEmpty() -> "NOT GEMINI-REVIEWED (Had Bajet Harian)"
-            escalationMode == GeminiEscalationMode.OFF -> "STAGE-1 / DETERMINISTIK"
+            escalationMode == GeminiEscalationMode.OFF -> "ANALISIS DETERMINISTIK"
             geminiError != null -> "NOT GEMINI-REVIEWED (Ralat Gemini)"
-            else -> "DETERMINISTIK SAHAJA"
+            else -> "ANALISIS DETERMINISTIK"
         }
 
         val escalationReason = when {
+            geminiJson != null && triggers.isNotEmpty() -> triggers.joinToString(" • ")
+            routineSucceeded -> "Analisis lengkap dijana oleh ${routineProvider?.displayName ?: "enjin AI aktif"}."
             triggers.isNotEmpty() -> triggers.joinToString(" • ")
-            else -> "NO_ESCALATION (Keadaan pasaran rutin)"
+            else -> "Analisis berasaskan data pasaran Luno semasa."
         }
 
         val observations = buildObservations(ticker, indicators, orderBook, primaryAiJson)
@@ -263,7 +276,7 @@ class DualModelRouter(
         val missing = mutableListOf<String>()
         if (orderBook == null) missing.add("Buku pesanan Luno tidak tersedia.")
         if (indicators == null) missing.add("Data lilin OHLCV tidak mencukupi.")
-        if (news.isEmpty()) missing.add("Tiada berita pasaran semasa dimuatkan.")
+        if (news.isEmpty() && mode == OperatingMode.NEWS_ONLY) missing.add("Tiada berita pasaran semasa dimuatkan.")
         if (routineError != null) missing.add("Stage-1 (${routineProvider?.displayName}): $routineError")
         if (geminiError != null) missing.add("Stage-3 Gemini: $geminiError")
 
@@ -274,9 +287,40 @@ class DualModelRouter(
 
         val auditNotes = buildList {
             primaryAiJson?.optString("auditWhatCouldBeWrong")?.takeIf { it.isNotBlank() }?.let { add(it) }
-            addAll(qualityNotes)
-            add("Penyelidikan & simulasi kertas sahaja — tiada pelaksanaan wang sebenar.")
+            addAll(qualityNotes.take(2))
+            add("Simulasi kajian sahaja — bukan nasihat pelaburan.")
         }
+
+        val rawDir = primaryAiJson?.optString("predictedDirection")?.uppercase()?.trim().orEmpty()
+        val predictedDirection = when {
+            rawDir.contains("NAIK") || rawDir.contains("BULL") || rawDir.contains("UP") -> "NAIK"
+            rawDir.contains("TURUN") || rawDir.contains("BEAR") || rawDir.contains("DOWN") -> "TURUN"
+            rawDir.contains("MENDATAR") || rawDir.contains("NEUTRAL") || rawDir.contains("SIDE") -> "MENDATAR"
+            routineRawFallback?.contains("NAIK", ignoreCase = true) == true -> "NAIK"
+            routineRawFallback?.contains("TURUN", ignoreCase = true) == true -> "TURUN"
+            indicators?.regime == MarketRegime.TRENDING_UP -> "NAIK"
+            indicators?.regime == MarketRegime.TRENDING_DOWN -> "TURUN"
+            else -> "MENDATAR"
+        }
+
+        val parsedTarget = primaryAiJson?.optDouble("targetPrice", 0.0)?.takeIf { !it.isNaN() && it > 0.0 }
+        val parsedInv = primaryAiJson?.optDouble("invalidationPrice", 0.0)?.takeIf { !it.isNaN() && it > 0.0 }
+
+        val targetHint = parsedTarget ?: when (predictedDirection) {
+            "NAIK" -> indicators?.resistanceZoneHigh ?: (ticker.lastPrice * 1.03)
+            "TURUN" -> indicators?.supportZoneLow ?: (ticker.lastPrice * 0.97)
+            else -> indicators?.resistanceZoneLow ?: (ticker.lastPrice * 1.01)
+        }
+        val invalidationHint = parsedInv ?: when (predictedDirection) {
+            "NAIK" -> indicators?.supportZoneLow ?: (ticker.lastPrice * 0.98)
+            "TURUN" -> indicators?.resistanceZoneHigh ?: (ticker.lastPrice * 1.02)
+            else -> indicators?.supportZoneLow ?: (ticker.lastPrice * 0.985)
+        }
+
+        val summaryShort = primaryAiJson?.optString("summaryShort")?.takeIf { it.isNotBlank() }
+            ?: routineRawFallback?.take(220)
+            ?: interpretations.firstOrNull()?.text
+            ?: "Harga ${ticker.pair} sekitar ${"%.2f".format(ticker.lastPrice)} dengan kecenderungan $predictedDirection."
 
         val report = AnalysisReport(
             reportId = reportId,
@@ -286,9 +330,9 @@ class DualModelRouter(
             timeframe = timeframe,
             dataQualityState = dataQuality,
             sourceManifest = listOf(
-                "Luno Ticker/OrderBook (${ticker.exchange})",
-                indicators?.let { "OHLCV ${timeframe.label} (${it.candleCount} lilin)" } ?: "OHLCV Tiada",
-                "Berita Kripto (${news.size} item ditapis)"
+                "Luno (${ticker.exchange})",
+                indicators?.let { "OHLCV ${timeframe.label} (${it.candleCount})" } ?: "OHLCV Tiada",
+                "Berita (${news.size})"
             ),
             missingData = missing,
             observations = observations,
@@ -296,8 +340,8 @@ class DualModelRouter(
             bullishScenario = bullish,
             bearishScenario = bearish,
             neutralScenario = neutral,
-            riskAndLimitations = risks,
-            counterarguments = counterargs,
+            riskAndLimitations = risks.take(2),
+            counterarguments = counterargs.take(2),
             confidenceLabel = confLabel,
             confidenceRationale = confRationale,
             auditNotes = auditNotes,
@@ -305,7 +349,11 @@ class DualModelRouter(
             geminiModelUsed = geminiModelUsed,
             reviewStatus = reviewStatus,
             escalationReason = escalationReason,
-            estimatedLatencyMs = System.currentTimeMillis() - start
+            estimatedLatencyMs = System.currentTimeMillis() - start,
+            predictedDirection = predictedDirection,
+            summaryShort = summaryShort,
+            targetPriceHint = targetHint,
+            invalidationPriceHint = invalidationHint
         )
 
         return RoutingOutcome(
@@ -330,24 +378,19 @@ class DualModelRouter(
         qualityNotes: List<String>,
         userQuestion: String
     ): String {
-        val newsLines = news.take(4).joinToString("\n") {
-            "- [${it.publisher} | ${it.trustTier.labelEn}] ${it.headline}"
-        }
+        val newsLines = news.take(2).joinToString(" | ") { it.headline.take(80) }.ifBlank { "Tiada" }
         return """
-            MODE: ${mode.name}
-            PAIR: $pair (${ticker.baseAsset}/${ticker.quoteAsset}) | EXCHANGE: ${ticker.exchange}
-            DATA_QUALITY: ${dataQuality.label} | NOTES: ${qualityNotes.joinToString("; ")}
-            LUNO_SPOT: last=${ticker.lastPrice}, bid=${ticker.bidPrice}, ask=${ticker.askPrice}, spreadBps=${"%.1f".format(ticker.spreadBps)}, vol24h=${ticker.volume24hBase}
-            ORDERBOOK: ${orderBook?.let { "state=${it.stateLabel}, spreadBps=${"%.1f".format(it.spreadBps)}, imbalance=${"%.2f".format(it.imbalanceRatio)}" } ?: "UNAVAILABLE"}
-            TIMEFRAME: ${timeframe.label} | INDICATORS: ${
+            PAIR:$pair TF:${timeframe.label} QUALITY:${dataQuality.label}
+            PRICE:last=${ticker.lastPrice} bid=${ticker.bidPrice} ask=${ticker.askPrice} spread=${"%.1f".format(ticker.spreadBps)}bps
+            OB:${orderBook?.let { "imb=${"%.2f".format(it.imbalanceRatio)} ${it.stateLabel}" } ?: "N/A"}
+            IND:${
             indicators?.let {
-                "close=${it.latestClose}, rsi14=${it.rsi14?.let { r -> "%.1f".format(r) }}, ema12=${it.ema12?.let { e -> "%.2f".format(e) }}, ema26=${it.ema26?.let { e -> "%.2f".format(e) }}, atr14=${it.atr14?.let { a -> "%.2f".format(a) }}, regime=${it.regime.name}, structure=${it.structureSummary}, patterns=${it.observedPatterns.joinToString()}"
-            } ?: "UNAVAILABLE"
+                "rsi=${it.rsi14?.let { r -> "%.1f".format(r) }} ema12=${it.ema12?.let { e -> "%.2f".format(e) }} ema26=${it.ema26?.let { e -> "%.2f".format(e) }} sup=${it.supportZoneLow?.let { s -> "%.2f".format(s) }}-${it.supportZoneHigh?.let { s -> "%.2f".format(s) }} res=${it.resistanceZoneLow?.let { r -> "%.2f".format(r) }}-${it.resistanceZoneHigh?.let { r -> "%.2f".format(r) }} reg=${it.regime.name}"
+            } ?: "N/A"
         }
-            SETUP_SCORE: ${setupScore?.let { "${"%.1f".format(it.totalScore)}/100 (coverage=${it.coveragePercent.toInt()}%, incomplete=${it.isIncomplete})" } ?: "UNAVAILABLE"}
-            RECENT_NEWS:
-            $newsLines
-            USER_QUESTION: ${userQuestion.ifBlank { "Berikan penilaian pasaran berpandukan bukti untuk pasangan ini." }}
+            SCORE:${setupScore?.let { "${"%.0f".format(it.totalScore)}/100" } ?: "N/A"}
+            NEWS:$newsLines
+            Q:${userQuestion.ifBlank { "Jangkaan arah dan paras penting." }}
         """.trimIndent()
     }
 
@@ -357,43 +400,26 @@ class DualModelRouter(
         orderBook: OrderBookSnapshot?,
         aiJson: JSONObject?
     ): List<EvidenceClaim> {
+        val aiObs = extractStringList(aiJson, "observations").take(3)
+        if (aiObs.isNotEmpty()) {
+            return aiObs.map { EvidenceClaim(it, EvidenceTag.OBSERVED, "Ringkasan AI") }
+        }
         val list = mutableListOf<EvidenceClaim>()
         list.add(
             EvidenceClaim(
-                text = "Harga terakhir Luno ${ticker.pair}: ${"%.2f".format(ticker.lastPrice)} ${ticker.quoteAsset} (Bid ${"%.2f".format(ticker.bidPrice)} / Ask ${"%.2f".format(ticker.askPrice)}, spread ${"%.1f".format(ticker.spreadBps)} bps).",
+                text = "${ticker.pair}: ${"%.2f".format(ticker.lastPrice)} ${ticker.quoteAsset} (Spread ${"%.1f".format(ticker.spreadBps)} bps).",
                 tag = EvidenceTag.OBSERVED,
-                sourceRef = "Luno Public API"
+                sourceRef = "Luno API"
             )
         )
         if (indicators != null) {
             list.add(
                 EvidenceClaim(
-                    text = "Struktur ${indicators.timeframe.label}: ${indicators.structureSummary} | Regim: ${indicators.regime.labelBm}.",
+                    text = "${indicators.timeframe.label} ${indicators.regime.labelBm} · RSI ${indicators.rsi14?.let { "%.1f".format(it) } ?: "N/A"}.",
                     tag = EvidenceTag.OBSERVED,
-                    sourceRef = "Enjin Deterministik (${indicators.candleCount} lilin)"
+                    sourceRef = "Penunjuk Teknikal"
                 )
             )
-            indicators.rsi14?.let { rsi ->
-                list.add(
-                    EvidenceClaim(
-                        text = "RSI(14) terukur = ${"%.1f".format(rsi)}, ATR(14) = ${indicators.atr14?.let { "%.2f".format(it) } ?: "N/A"}.",
-                        tag = EvidenceTag.OBSERVED,
-                        sourceRef = "Formula Penunjuk"
-                    )
-                )
-            }
-        }
-        if (orderBook != null) {
-            list.add(
-                EvidenceClaim(
-                    text = "Imbangan buku pesanan teratas: ${"%.2f".format(orderBook.imbalanceRatio)} (${orderBook.stateLabel}).",
-                    tag = EvidenceTag.OBSERVED,
-                    sourceRef = "Luno OrderBook Top"
-                )
-            )
-        }
-        extractStringList(aiJson, "observations").take(3).forEach {
-            list.add(EvidenceClaim(it, EvidenceTag.OBSERVED, "Ekstraksi Model"))
         }
         return list
     }
@@ -407,26 +433,28 @@ class DualModelRouter(
         routineModelLabel: String
     ): List<EvidenceClaim> {
         val list = mutableListOf<EvidenceClaim>()
-        if (setupScore != null) {
-            list.add(
-                EvidenceClaim(
-                    text = "Skor Keutamaan Setup: ${"%.1f".format(setupScore.totalScore)}/100 (Liputan bukti ${setupScore.coveragePercent.toInt()}%${if (setupScore.isIncomplete) " — TIDAK LENGKAP" else ""}). Ini bukan kebarangkalian keuntungan.",
-                    tag = EvidenceTag.INFERRED,
-                    sourceRef = "SetupScoringEngine"
-                )
-            )
-        }
-        indicators?.regimeRationale?.let {
-            list.add(EvidenceClaim(it, EvidenceTag.INFERRED, "Pengelas Regim"))
-        }
-        extractStringList(routineJson, "interpretations").take(2).forEach {
-            list.add(EvidenceClaim("[Stage-1] $it", EvidenceTag.INFERRED, routineModelLabel))
+        extractStringList(routineJson, "interpretations").take(3).forEach {
+            list.add(EvidenceClaim(it, EvidenceTag.INFERRED, routineModelLabel))
         }
         if (routineJson == null && !routineRawFallback.isNullOrBlank()) {
-            list.add(EvidenceClaim(routineRawFallback.take(1200), EvidenceTag.INFERRED, routineModelLabel))
+            list.add(EvidenceClaim(routineRawFallback.take(800), EvidenceTag.INFERRED, routineModelLabel))
         }
-        extractStringList(geminiJson, "interpretations").take(3).forEach {
-            list.add(EvidenceClaim("[Semakan Gemini] $it", EvidenceTag.INFERRED, "Gemini Reviewer"))
+        extractStringList(geminiJson, "interpretations").take(2).forEach {
+            list.add(EvidenceClaim("[Semakan Gemini] $it", EvidenceTag.INFERRED, "Gemini"))
+        }
+        if (list.isEmpty()) {
+            indicators?.regimeRationale?.let {
+                list.add(EvidenceClaim(it, EvidenceTag.INFERRED, "Pengelas Regim"))
+            }
+            if (setupScore != null) {
+                list.add(
+                    EvidenceClaim(
+                        text = "Skor Setup: ${"%.0f".format(setupScore.totalScore)}/100.",
+                        tag = EvidenceTag.INFERRED,
+                        sourceRef = "SetupScoringEngine"
+                    )
+                )
+            }
         }
         return list
     }

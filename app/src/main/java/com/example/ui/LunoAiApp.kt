@@ -67,6 +67,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.model.AppLanguage
 import com.example.ui.i18n.LunoStrings
+import com.example.ui.screens.AiProjectionChartScreen
 import com.example.ui.screens.AiResearchScreen
 import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.AuditLogsScreen
@@ -89,6 +90,7 @@ object AppRoutes {
     const val DASHBOARD = "dashboard"
     const val MARKETS = "markets"
     const val CHART = "chart"
+    const val AI_CHART = "ai_chart"
     const val AI_RESEARCH = "ai_research"
     const val HUB = "hub"
 }
@@ -240,7 +242,8 @@ fun LunoAiApp(
                                 tonalElevation = 0.dp
                             ) {
                                 primaryTabs.forEach { tab ->
-                                    val selected = currentRoute == tab.route
+                                    val selected = currentRoute == tab.route ||
+                                        (tab.route == AppRoutes.CHART && currentRoute == AppRoutes.AI_CHART)
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { navigateTab(tab.route) },
@@ -284,7 +287,8 @@ fun LunoAiApp(
                             containerColor = MaterialTheme.colorScheme.surface
                         ) {
                             primaryTabs.forEach { tab ->
-                                val selected = currentRoute == tab.route
+                                val selected = currentRoute == tab.route ||
+                                    (tab.route == AppRoutes.CHART && currentRoute == AppRoutes.AI_CHART)
                                 NavigationRailItem(
                                     selected = selected,
                                     onClick = { navigateTab(tab.route) },
@@ -355,7 +359,27 @@ fun LunoAiApp(
                                         onToggleBollinger = { viewModel.toggleBollingerOverlay() },
                                         onToggleZones = { viewModel.toggleZonesOverlay() },
                                         onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) },
-                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) }
+                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) },
+                                        onOpenAiChart = { navigateTab(AppRoutes.AI_CHART) }
+                                    )
+                                }
+
+                                composable(AppRoutes.AI_CHART) {
+                                    AiProjectionChartScreen(
+                                        state = state,
+                                        onSelectTimeframe = { viewModel.selectTimeframe(it) },
+                                        onRunAiForecast = {
+                                            viewModel.runAiAnalysis(
+                                                userQuestion = if (state.language == AppLanguage.BM) {
+                                                    "Adakah pasaran jangka naik atau turun? Berikan sasaran & paras batal."
+                                                } else {
+                                                    "Is the market projected up or down? Give target and invalidation."
+                                                },
+                                                forceDeepReview = false
+                                            )
+                                        },
+                                        onOpenMarketChart = { navigateTab(AppRoutes.CHART) },
+                                        onOpenAiResearch = { navigateTab(AppRoutes.AI_RESEARCH) }
                                     )
                                 }
 
@@ -365,6 +389,7 @@ fun LunoAiApp(
                                         onSelectMode = { viewModel.setOperatingMode(it) },
                                         onSelectProvider = { viewModel.selectQuickAiEngine(it) },
                                         onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) },
+                                        onOpenAiChart = { navigateTab(AppRoutes.AI_CHART) },
                                         onRunRoutine = { q -> viewModel.runAiAnalysis(q, forceDeepReview = false) },
                                         onRunDeep = { q -> viewModel.runAiAnalysis(q, forceDeepReview = true) },
                                         onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) },

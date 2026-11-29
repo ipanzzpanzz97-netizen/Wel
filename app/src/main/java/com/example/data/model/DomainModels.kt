@@ -38,7 +38,10 @@ enum class ChartTimeframe(
     val ccEndpoint: String,
     val aggregate: Int
 ) {
+    M1("1m", 60, "histominute", 1),
+    M5("5m", 300, "histominute", 5),
     M15("15m", 900, "histominute", 15),
+    M30("30m", 1800, "histominute", 30),
     H1("1h", 3600, "histohour", 1),
     H4("4h", 14400, "histohour", 4),
     D1("1d", 86400, "histoday", 1)
@@ -206,7 +209,7 @@ data class AiProviderConfig(
     val modelId: String,
     val enabled: Boolean,
     val temperature: Double = 0.2,
-    val maxTokens: Int = 1800,
+    val maxTokens: Int = 700,
     val timeoutSec: Int = 45,
     val isRoutineDefault: Boolean = false,
     val isDeepReviewer: Boolean = false
@@ -248,7 +251,11 @@ data class AnalysisReport(
     val geminiModelUsed: String?,
     val reviewStatus: String,
     val escalationReason: String,
-    val estimatedLatencyMs: Long
+    val estimatedLatencyMs: Long,
+    val predictedDirection: String = "MENDATAR",
+    val summaryShort: String = "",
+    val targetPriceHint: Double? = null,
+    val invalidationPriceHint: Double? = null
 )
 
 data class BacktestConfig(

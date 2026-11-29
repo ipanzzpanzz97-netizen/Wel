@@ -90,7 +90,8 @@ fun ChartAnalysisScreen(
     onToggleBollinger: () -> Unit,
     onToggleZones: () -> Unit,
     onAnalyzeScreenshot: (android.net.Uri, String) -> Unit,
-    onOpenApiSettings: () -> Unit = {}
+    onOpenApiSettings: () -> Unit = {},
+    onOpenAiChart: () -> Unit = {}
 ) {
     val lang = state.language
     var visionQuestion by remember { mutableStateOf("") }
@@ -120,8 +121,15 @@ fun ChartAnalysisScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Pro Chart Terminal Header & Controls
+        // 1. Chart Page Switcher + Pro Chart Terminal Header & Controls
         item {
+            ChartModeSwitcherBar(
+                selectedIsAiChart = false,
+                lang = lang,
+                onSelectMarketChart = {},
+                onSelectAiChart = onOpenAiChart
+            )
+            Spacer(Modifier.height(10.dp))
             InstitutionalCard(elevated = true) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

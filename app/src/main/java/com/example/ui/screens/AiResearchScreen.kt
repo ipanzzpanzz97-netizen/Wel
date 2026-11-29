@@ -84,6 +84,7 @@ fun AiResearchScreen(
     onSelectMode: (OperatingMode) -> Unit,
     onSelectProvider: (String) -> Unit = {},
     onOpenApiSettings: () -> Unit = {},
+    onOpenAiChart: () -> Unit = {},
     onRunRoutine: (String) -> Unit,
     onRunDeep: (String) -> Unit,
     onAnalyzeScreenshot: (android.net.Uri, String) -> Unit = { _, _ -> },
@@ -452,12 +453,13 @@ fun AiResearchScreen(
         } else {
             val isSuccessStatus = report.reviewStatus.startsWith("GEMINI-REVIEWED") ||
                 report.reviewStatus.startsWith("CUSTOM") ||
-                report.reviewStatus.startsWith("STAGE-1")
+                report.reviewStatus.startsWith("STAGE-1") ||
+                report.reviewStatus.startsWith("ANALISIS SELESAI")
             val statusColor = if (isSuccessStatus) EmeraldVerified else AmberWarning
 
-            // Status & Models
+            // Compact Status & Model Banner (keeps actual AI analysis visible right away)
             item {
-                InstitutionalCard(accentColor = statusColor.copy(alpha = 0.6f)) {
+                InstitutionalCard(accentColor = statusColor.copy(alpha = 0.5f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -465,20 +467,28 @@ fun AiResearchScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (lang == AppLanguage.BM) "Ringkasan & Status Model" else "Model & Data Summary",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                text = report.routineModelUsed,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${report.pair} (${report.timeframe.label}) · ${report.estimatedLatencyMs} ms",
+                                text = "${report.pair} (${report.timeframe.label}) · ${"%.1f".format(report.estimatedLatencyMs / 1000.0)}s · Keyakinan: ${report.confidenceLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         DataQualityBadge(report.dataQualityState)
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
+                    val dirColor = when (report.predictedDirection) {
+                        "NAIK" -> EmeraldVerified
+                        "TURUN" -> CoralDanger
+                        else -> CyanInfo
+                    }
                     Surface(
                         color = statusColor.copy(alpha = 0.1f),
                         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
@@ -486,62 +496,66 @@ fun AiResearchScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = if (isSuccessStatus) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = report.reviewStatus,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = statusColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSuccessStatus) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = report.reviewStatus,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = dirColor.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = report.predictedDirection,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = dirColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Stage 1: ${report.routineModelUsed}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Stage 3: ${report.geminiModelUsed ?: if (lang == AppLanguage.BM) "Tidak dipanggil" else "Not invoked"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = report.escalationReason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (report.missingData.isNotEmpty()) {
+                    if (report.summaryShort.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Surface(
-                            color = AmberWarning.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = if (lang == AppLanguage.BM) "Nota Data & Sambungan:" else "Data & Connection Notes:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = AmberWarning,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                report.missingData.forEach { m ->
-                                    Text("• $m", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
-                                }
-                            }
-                        }
+                        Text(
+                            text = report.summaryShort,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenAiChart,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("open_ai_projection_chart_from_report")
+                    ) {
+                        Text(
+                            text = if (lang == AppLanguage.BM) "Lihat Carta Jangkaan AI (${report.predictedDirection})" else "View AI Forecast Chart (${report.predictedDirection})",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -730,6 +744,54 @@ fun AiResearchScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 1.dp)
                         )
+                    }
+                }
+            }
+
+            // Pipeline Audit & Connection Notes (Bottom, unobtrusive)
+            item {
+                InstitutionalCard {
+                    Text(
+                        text = if (lang == AppLanguage.BM) "Butiran Pipeline & Sumber Data" else "Pipeline & Data Sources",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${if (lang == AppLanguage.BM) "Enjin Utama" else "Primary Engine"}: ${report.routineModelUsed}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    report.geminiModelUsed?.let { gem ->
+                        Text(
+                            text = "${if (lang == AppLanguage.BM) "Semakan Kedua" else "Second Review"}: $gem",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = report.escalationReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (report.missingData.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = AmberWarning.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = if (lang == AppLanguage.BM) "Nota Data & Sambungan:" else "Data & Connection Notes:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AmberWarning,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                report.missingData.forEach { m ->
+                                    Text("• $m", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -32,8 +32,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.StringReader
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -317,14 +323,14 @@ class LunoRepository(
     }
 
     suspend fun fetchAndSanitizeNews(): Pair<List<NewsItem>, String?> = withContext(Dispatchers.IO) {
+        val seenHeadlines = mutableSetOf<String>()
+        val items = mutableListOf<NewsItem>()
+
         try {
             val res = publicApi.getLatestNews(lang = "EN")
-            val seenHeadlines = mutableSetOf<String>()
-            val items = mutableListOf<NewsItem>()
-
             for (dto in res.data.take(35)) {
                 val normalizedTitle = dto.title.lowercase().replace(Regex("[^a-z0-9 ]"), "").take(48)
-                if (!seenHeadlines.add(normalizedTitle)) continue
+                if (normalizedTitle.isBlank() || !seenHeadlines.add(normalizedTitle)) continue
 
                 val headlineGuard = PromptInjectionGuard.sanitizeExternalText(dto.title)
                 val bodyGuard = PromptInjectionGuard.sanitizeExternalText(dto.body)
@@ -357,9 +363,124 @@ class LunoRepository(
                     )
                 )
             }
+        } catch (_: Exception) {
+            // Fall through to RSS fallback below
+        }
+
+        if (items.isEmpty()) {
+            val rssSources = listOf(
+                "CoinDesk" to "https://www.coindesk.com/arc/outboundfeeds/rss/",
+                "Cointelegraph" to "https://cointelegraph.com/rss"
+            )
+            for ((publisher, feedUrl) in rssSources) {
+                if (items.size >= 15) break
+                val rssItems = fetchRssNews(publisher, feedUrl, seenHeadlines)
+                items.addAll(rssItems)
+            }
+        }
+
+        if (items.isNotEmpty()) {
             items to null
-        } catch (e: Exception) {
-            emptyList<NewsItem>() to "Berita tidak dapat dimuatkan: ${e.localizedMessage ?: "Ralat rangkaian"}"
+        } else {
+            emptyList<NewsItem>() to "Berita pasaran tidak dapat dicapai buat masa ini."
+        }
+    }
+
+    private fun fetchRssNews(
+        publisher: String,
+        feedUrl: String,
+        seenHeadlines: MutableSet<String>
+    ): List<NewsItem> {
+        return try {
+            val req = Request.Builder()
+                .url(feedUrl)
+                .header("User-Agent", "LunoAI-Research/1.0")
+                .build()
+            val xml = okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string().orEmpty()
+            }
+            if (xml.isBlank()) return emptyList()
+
+            val factory = XmlPullParserFactory.newInstance()
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(xml))
+
+            val results = mutableListOf<NewsItem>()
+            var inItem = false
+            var title = ""
+            var link = ""
+            var desc = ""
+            var pubDate = ""
+            var currentTag = ""
+
+            val rfc822 = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US)
+
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT && results.size < 12) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        currentTag = parser.name.orEmpty().lowercase()
+                        if (currentTag == "item") {
+                            inItem = true
+                            title = ""
+                            link = ""
+                            desc = ""
+                            pubDate = ""
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inItem) {
+                            val txt = parser.text.orEmpty()
+                            when (currentTag) {
+                                "title" -> title += txt
+                                "link" -> link += txt
+                                "description" -> desc += txt
+                                "pubdate" -> pubDate += txt
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val endTag = parser.name.orEmpty().lowercase()
+                        if (endTag == "item" && inItem) {
+                            inItem = false
+                            val cleanTitle = title.replace(Regex("<[^>]*>"), "").trim()
+                            val normalized = cleanTitle.lowercase().replace(Regex("[^a-z0-9 ]"), "").take(48)
+                            if (cleanTitle.isNotBlank() && seenHeadlines.add(normalized)) {
+                                val cleanDesc = desc.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+                                val headlineGuard = PromptInjectionGuard.sanitizeExternalText(cleanTitle)
+                                val bodyGuard = PromptInjectionGuard.sanitizeExternalText(cleanDesc)
+                                val flagged = headlineGuard.injectionDetected || bodyGuard.injectionDetected
+                                val publishedMs = try {
+                                    rfc822.parse(pubDate.trim())?.time ?: System.currentTimeMillis()
+                                } catch (_: Exception) {
+                                    System.currentTimeMillis()
+                                }
+                                results.add(
+                                    NewsItem(
+                                        id = UUID.randomUUID().toString(),
+                                        headline = headlineGuard.sanitizedText,
+                                        publisher = publisher,
+                                        url = link.trim(),
+                                        publishedAtUtcMs = publishedMs,
+                                        affectedAssets = extractMentionedAssets(cleanTitle),
+                                        category = "Pasaran",
+                                        summary = bodyGuard.sanitizedText.take(260),
+                                        trustTier = PublisherTrustTier.SPECIALIST,
+                                        verificationStatus = "Sumber Media Bernama",
+                                        injectionFlagged = flagged
+                                    )
+                                )
+                            }
+                        }
+                        currentTag = ""
+                    }
+                }
+                eventType = parser.next()
+            }
+            results
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
