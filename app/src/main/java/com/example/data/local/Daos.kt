@@ -11,6 +11,9 @@ interface MarketSnapshotDao {
     @Query("SELECT * FROM market_snapshots ORDER BY pair ASC")
     fun observeAllSnapshots(): Flow<List<MarketSnapshotEntity>>
 
+    @Query("SELECT * FROM market_snapshots ORDER BY pair ASC")
+    suspend fun getAllSnapshotsOnce(): List<MarketSnapshotEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(snapshots: List<MarketSnapshotEntity>)
 }
@@ -85,3 +88,94 @@ interface AuditLogDao {
     @Query("DELETE FROM audit_logs")
     suspend fun clearLogs()
 }
+
+/**
+ * Immutable Paper Signal Tracker DAO (Sec 162).
+ * Intentionally provides NO delete methods so failed signals cannot be erased.
+ */
+@Dao
+interface PaperSignalDao {
+    @Query("SELECT * FROM paper_signals ORDER BY timestampUtcMs DESC")
+    fun observeAllSignals(): Flow<List<PaperSignalEntity>>
+
+    @Query("SELECT * FROM paper_signals ORDER BY timestampUtcMs DESC")
+    suspend fun getAllSignalsOnce(): List<PaperSignalEntity>
+
+    @Query("SELECT * FROM paper_signals WHERE outcomeStatus = 'PENDING'")
+    suspend fun getPendingSignals(): List<PaperSignalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertImmutableSignal(signal: PaperSignalEntity)
+
+    @Query(
+        "UPDATE paper_signals SET outcomeStatus = :status, evaluatedPrice = :price, evaluatedAtUtcMs = :evaluatedAt, netReturnPctAfterCosts = :netReturnPct, brierScore = :brier, logLoss = :logLoss WHERE signalId = :id AND outcomeStatus = 'PENDING'"
+    )
+    suspend fun evaluatePendingSignal(
+        id: String,
+        status: String,
+        price: Double?,
+        evaluatedAt: Long,
+        netReturnPct: Double?,
+        brier: Double?,
+        logLoss: Double?
+    )
+}
+
+@Dao
+interface ScannerAlertDao {
+    @Query("SELECT * FROM scanner_alerts ORDER BY createdAtUtcMs DESC LIMIT 150")
+    fun observeAlerts(): Flow<List<ScannerAlertEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM scanner_alerts WHERE dedupKey = :dedupKey)")
+    suspend fun existsByDedupKey(dedupKey: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAlertIfNew(alert: ScannerAlertEntity): Long
+
+    @Query("UPDATE scanner_alerts SET isRead = 1 WHERE alertId = :alertId")
+    suspend fun markAlertRead(alertId: String)
+
+    @Query("UPDATE scanner_alerts SET isRead = 1")
+    suspend fun markAllRead()
+}
+
+/**
+ * Immutable Quantum Forecast DAO (Sec 9).
+ * Intentionally provides NO delete/edit methods on past forecasts.
+ */
+@Dao
+interface QuantumForecastDao {
+    @Query("SELECT * FROM quantum_forecasts ORDER BY timestampUtcMs DESC")
+    fun observeAllQuantumForecasts(): Flow<List<QuantumForecastEntity>>
+
+    @Query("SELECT * FROM quantum_forecasts WHERE outcomeStatus = 'PENDING'")
+    suspend fun getPendingQuantumForecasts(): List<QuantumForecastEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertImmutableForecast(entity: QuantumForecastEntity)
+
+    @Query(
+        """
+        UPDATE quantum_forecasts
+        SET outcomeStatus = :outcomeStatus,
+            actualPrice = :actualPrice,
+            evaluatedAtUtcMs = :evaluatedAt,
+            multiClassBrier = :brier,
+            multiClassLogLoss = :logLoss,
+            absError = :absError,
+            squaredError = :squaredError
+        WHERE quantumId = :id AND outcomeStatus = 'PENDING'
+        """
+    )
+    suspend fun settlePendingForecast(
+        id: String,
+        outcomeStatus: String,
+        actualPrice: Double?,
+        evaluatedAt: Long,
+        brier: Double?,
+        logLoss: Double?,
+        absError: Double?,
+        squaredError: Double?
+    )
+}
+

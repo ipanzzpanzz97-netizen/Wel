@@ -317,6 +317,18 @@ class DualModelRouter(
             else -> indicators?.supportZoneLow ?: (ticker.lastPrice * 0.985)
         }
 
+        val routineDirRaw = routineJson?.optString("predictedDirection")?.takeIf { it.isNotBlank() }
+            ?: when {
+                routineRawFallback?.contains("NAIK", ignoreCase = true) == true -> "NAIK"
+                routineRawFallback?.contains("TURUN", ignoreCase = true) == true -> "TURUN"
+                else -> null
+            }
+        val geminiDirRaw = geminiJson?.optString("predictedDirection")?.takeIf { it.isNotBlank() }
+        val routineSumRaw = routineJson?.optString("summaryShort")?.takeIf { it.isNotBlank() }
+            ?: routineRawFallback?.take(220)
+        val geminiSumRaw = geminiJson?.optString("summaryShort")?.takeIf { it.isNotBlank() }
+            ?: geminiJson?.optJSONArray("interpretations")?.optString(0)?.takeIf { it.isNotBlank() }
+
         val summaryShort = primaryAiJson?.optString("summaryShort")?.takeIf { it.isNotBlank() }
             ?: routineRawFallback?.take(220)
             ?: interpretations.firstOrNull()?.text
@@ -353,7 +365,11 @@ class DualModelRouter(
             predictedDirection = predictedDirection,
             summaryShort = summaryShort,
             targetPriceHint = targetHint,
-            invalidationPriceHint = invalidationHint
+            invalidationPriceHint = invalidationHint,
+            routineDirectionRaw = routineDirRaw,
+            geminiDirectionRaw = geminiDirRaw,
+            routineSummaryRaw = routineSumRaw,
+            geminiSummaryRaw = geminiSumRaw
         )
 
         return RoutingOutcome(

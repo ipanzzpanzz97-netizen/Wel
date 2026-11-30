@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingFlat
@@ -32,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +63,7 @@ import com.example.ui.components.DataQualityBadge
 import com.example.ui.components.InstitutionalCard
 import com.example.ui.components.MetricStatPill
 import com.example.ui.components.SectionHeaderRow
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.CyanInfo
 import com.example.ui.theme.EmeraldVerified
@@ -95,15 +98,29 @@ fun ChartModeSwitcherBar(
                     .clickable { onSelectMarketChart() }
                     .testTag("switch_market_chart")
             ) {
-                Text(
-                    text = if (lang == AppLanguage.BM) "Carta Pasaran" else "Market Chart",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (!selectedIsAiChart) FontWeight.Bold else FontWeight.Medium,
-                    color = if (!selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ShowChart,
+                        contentDescription = null,
+                        tint = if (!selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (lang == AppLanguage.BM) "Carta Pasaran" else "Market Chart",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (!selectedIsAiChart) FontWeight.Bold else FontWeight.Medium,
+                        color = if (!selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Surface(
                 color = if (selectedIsAiChart) MaterialTheme.colorScheme.surface else Color.Transparent,
@@ -114,15 +131,29 @@ fun ChartModeSwitcherBar(
                     .clickable { onSelectAiChart() }
                     .testTag("switch_ai_projection_chart")
             ) {
-                Text(
-                    text = if (lang == AppLanguage.BM) "Carta Jangkaan AI" else "AI Forecast Chart",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selectedIsAiChart) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Timeline,
+                        contentDescription = null,
+                        tint = if (selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (lang == AppLanguage.BM) "Carta Jangkaan AI" else "AI Forecast Chart",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selectedIsAiChart) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selectedIsAiChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -134,7 +165,9 @@ fun AiProjectionChartScreen(
     onSelectTimeframe: (ChartTimeframe) -> Unit,
     onRunAiForecast: () -> Unit,
     onOpenMarketChart: () -> Unit,
-    onOpenAiResearch: () -> Unit
+    onOpenAiResearch: () -> Unit,
+    onOpenApiSettings: () -> Unit = {},
+    onOpenQuantum: () -> Unit = {}
 ) {
     val lang = state.language
     val candles = remember(state.candles) { state.candles.takeLast(36) }
@@ -354,6 +387,52 @@ fun AiProjectionChartScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenQuantum,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("ai_chart_open_quantum_btn")
+                ) {
+                    Icon(Icons.Filled.Timeline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (lang == AppLanguage.BM) "Ramalan Quantum 5-Horizon (15m–7d)" else "5-Horizon Quantum Forecast (15m–7d)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (!state.aiError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        color = AmberWarning.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = state.aiError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmberWarning
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenApiSettings,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (lang == AppLanguage.BM) "Buka Tetapan API" else "Open API Settings",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -367,7 +446,16 @@ fun AiProjectionChartScreen(
                     iconTint = dirColor
                 )
 
-                if (candles.isEmpty()) {
+                if (state.isLoadingDetails) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (candles.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -390,6 +478,12 @@ fun AiProjectionChartScreen(
                             .height(300.dp)
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = state.candleSourceNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

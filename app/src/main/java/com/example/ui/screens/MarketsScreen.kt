@@ -21,12 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CurrencyExchange
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +57,8 @@ import com.example.ui.viewmodel.LunoUiState
 fun MarketsScreen(
     state: LunoUiState,
     onSelectPair: (String) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenDiscovery: () -> Unit = {}
 ) {
     val lang = state.language
     var query by remember { mutableStateOf("") }
@@ -86,11 +89,23 @@ fun MarketsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("markets_refresh_button")
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = LunoStrings.refresh(lang))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = onOpenDiscovery,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("markets_open_discovery_button")
+                    ) {
+                        Icon(Icons.Filled.Radar, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+                        Text(if (lang == AppLanguage.BM) "Radar AI" else "Discovery", maxLines = 1)
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("markets_refresh_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = LunoStrings.refresh(lang))
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))

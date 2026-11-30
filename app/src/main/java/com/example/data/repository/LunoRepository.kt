@@ -8,28 +8,48 @@ import com.example.data.local.ExperimentEntity
 import com.example.data.local.ForecastEntity
 import com.example.data.local.MarketSnapshotEntity
 import com.example.data.local.PaperPositionEntity
+import com.example.data.local.PaperSignalEntity
 import com.example.data.local.PaperTradeEntity
+import com.example.data.local.QuantumForecastEntity
+import com.example.data.local.ScannerAlertEntity
 import com.example.data.model.CanonicalTicker
 import com.example.data.model.ChartTimeframe
+import com.example.data.model.CoinClassification
+import com.example.data.model.CoinDiscoveryAnalysis
+import com.example.data.model.CoinDiscoveryScanSummary
 import com.example.data.model.DataQualityState
+import com.example.data.model.ExcludedPairInfo
 import com.example.data.model.MarketTrade
 import com.example.data.model.NewsItem
 import com.example.data.model.OhlcvCandle
 import com.example.data.model.OrderBookEntry
 import com.example.data.model.OrderBookSnapshot
 import com.example.data.model.PublisherTrustTier
+import com.example.data.model.QuantumForecastReport
+import com.example.data.model.QuantumHorizon
+import com.example.data.model.UserScanConfig
 import com.example.data.remote.LunoApiService
+import com.example.data.remote.LunoTickerDto
 import com.example.data.remote.PublicMarketDataService
 import com.example.data.remote.TokenBucketRateLimiter
 import com.example.domain.analytics.ForecastEvaluator
+import com.example.domain.discovery.CoinDiscoveryEngine
+import com.example.domain.discovery.PairScanBundle
+import com.example.domain.discovery.PerformanceAnalyticsEngine
 import com.example.domain.quality.MarketDataQualityGate
 import com.example.domain.quality.QualityAuditReport
+import com.example.domain.quantum.QuantumCalibrationAndDistributionEngine
 import com.example.security.PromptInjectionGuard
 import com.example.security.SecureKeyStoreManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,7 +74,17 @@ data class PairDetailFetchResult(
     val qualityAudit: QualityAuditReport,
     val orderBook: OrderBookSnapshot?,
     val recentTrades: List<MarketTrade>,
-    val candleSourceNote: String
+    val candleSourceNote: String,
+    val resolvedTicker: CanonicalTicker? = null
+)
+
+data class QuantumDataBundle(
+    val ticker: CanonicalTicker?,
+    val orderBook: OrderBookSnapshot?,
+    val recentTrades: List<MarketTrade>,
+    val candlesByHorizon: Map<QuantumHorizon, List<OhlcvCandle>>,
+    val btcCandlesForCorrelation: List<OhlcvCandle>,
+    val crossAssetCandles: List<OhlcvCandle>
 )
 
 class LunoRepository(
@@ -93,72 +123,119 @@ class LunoRepository(
     val paperTrades: Flow<List<PaperTradeEntity>> = db.paperTradingDao().observeTrades()
     val experiments: Flow<List<ExperimentEntity>> = db.experimentDao().observeExperiments()
     val auditLogs: Flow<List<AuditLogEntity>> = db.auditLogDao().observeAuditLogs()
+    val paperSignals: Flow<List<PaperSignalEntity>> = db.paperSignalDao().observeAllSignals()
+    val scannerAlerts: Flow<List<ScannerAlertEntity>> = db.scannerAlertDao().observeAlerts()
+    val quantumForecasts: Flow<List<QuantumForecastEntity>> = db.quantumForecastDao().observeAllQuantumForecasts()
 
     suspend fun getRateLimiterTokens(): Int = rateLimiter.availableTokensSnapshot()
     fun getRateLimiterStats(): Pair<Long, Long> = rateLimiter.totalRequests to rateLimiter.throttledRequests
 
+    private val priorityPairs = listOf(
+        "XBTMYR", "ETHMYR", "XRPMYR", "SOLMYR", "LTCMYR", "BCHMYR",
+        "ADAMYR", "AVAXMYR", "DOTMYR", "LINKMYR", "UNIMYR", "XBTUSDC"
+    )
+    private val topWatchlistSet = setOf("XBTMYR", "ETHMYR", "XRPMYR", "SOLMYR")
+
     suspend fun fetchLunoTickers(): MarketFetchResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        try {
+        val prioritySet = priorityPairs.toSet()
+        var networkError: String? = null
+
+        // Tier 1: Bulk /api/1/tickers endpoint
+        var parsed: List<CanonicalTicker> = try {
             rateLimiter.acquire()
             val response = lunoApi.getTickers()
-            val priorityPairs = setOf(
-                "XBTMYR", "ETHMYR", "XRPMYR", "SOLMYR", "LTCMYR", "BCHMYR",
-                "ADAMYR", "AVAXMYR", "DOTMYR", "LINKMYR", "UNIMYR", "XBTUSDC"
-            )
-            val parsed = response.tickers
-                .filter { it.pair.isNotBlank() && (it.pair.endsWith("MYR") || it.pair in priorityPairs) }
-                .mapNotNull { dto ->
-                    val last = dto.lastTrade?.toDoubleOrNull() ?: return@mapNotNull null
-                    val bid = dto.bid?.toDoubleOrNull() ?: last
-                    val ask = dto.ask?.toDoubleOrNull() ?: last
-                    val vol = dto.rolling24HourVolume?.toDoubleOrNull() ?: 0.0
-                    val mid = ((bid + ask) / 2.0).coerceAtLeast(1e-9)
-                    val spreadBps = ((ask - bid).coerceAtLeast(0.0) / mid) * 10_000.0
-                    val (base, quote) = splitPair(dto.pair)
-                    CanonicalTicker(
-                        pair = dto.pair,
-                        baseAsset = base,
-                        quoteAsset = quote,
-                        exchange = "Luno",
-                        lastPrice = last,
-                        bidPrice = bid,
-                        askPrice = ask,
-                        volume24hBase = vol,
-                        spreadBps = spreadBps,
-                        eventTimestampUtcMs = if (dto.timestamp > 0L) dto.timestamp else now,
-                        receivedTimestampUtcMs = now,
-                        status = dto.status ?: "ACTIVE",
-                        qualityState = MarketDataQualityGate.evaluateTickerFreshness(dto.timestamp, now)
+            val allValid = response.tickers.mapNotNull { parseTickerDto(it, now) }
+            val myrPreferred = allValid.filter { it.pair.endsWith("MYR") || it.pair in prioritySet }
+            (if (myrPreferred.isNotEmpty()) myrPreferred else allValid)
+                .sortedWith(compareByDescending<CanonicalTicker> { it.pair in topWatchlistSet }.thenBy { it.pair })
+        } catch (e: Exception) {
+            networkError = e.localizedMessage ?: "Tiada sambungan"
+            emptyList()
+        }
+
+        // Tier 2: Single-pair /api/1/ticker?pair=... fallback if bulk /tickers returned empty or failed
+        if (parsed.isEmpty()) {
+            val singlePairResults = coroutineScope {
+                priorityPairs.map { pair ->
+                    async {
+                        try {
+                            rateLimiter.acquire()
+                            parseTickerDto(lunoApi.getTicker(pair), now, fallbackPair = pair)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (singlePairResults.isNotEmpty()) {
+                parsed = singlePairResults.sortedWith(
+                    compareByDescending<CanonicalTicker> { it.pair in topWatchlistSet }.thenBy { it.pair }
+                )
+                networkError = null
+            }
+        }
+
+        if (parsed.isNotEmpty()) {
+            db.marketSnapshotDao().upsertAll(
+                parsed.map {
+                    MarketSnapshotEntity(
+                        pair = it.pair,
+                        lastPrice = it.lastPrice,
+                        bidPrice = it.bidPrice,
+                        askPrice = it.askPrice,
+                        volume24h = it.volume24hBase,
+                        exchange = it.exchange,
+                        eventTimestampUtcMs = it.eventTimestampUtcMs,
+                        receivedTimestampUtcMs = it.receivedTimestampUtcMs,
+                        status = it.status
                     )
                 }
-                .sortedWith(compareByDescending<CanonicalTicker> { it.pair in setOf("XBTMYR", "ETHMYR", "XRPMYR", "SOLMYR") }.thenBy { it.pair })
-
-            if (parsed.isNotEmpty()) {
-                db.marketSnapshotDao().upsertAll(
-                    parsed.map {
-                        MarketSnapshotEntity(
-                            pair = it.pair,
-                            lastPrice = it.lastPrice,
-                            bidPrice = it.bidPrice,
-                            askPrice = it.askPrice,
-                            volume24h = it.volume24hBase,
-                            exchange = it.exchange,
-                            eventTimestampUtcMs = it.eventTimestampUtcMs,
-                            receivedTimestampUtcMs = it.receivedTimestampUtcMs,
-                            status = it.status
-                        )
-                    }
-                )
-            }
-            MarketFetchResult(parsed, null, now)
-        } catch (e: Exception) {
-            MarketFetchResult(
-                tickers = emptyList(),
-                errorMessage = "Suapan langsung Luno gagal: ${e.localizedMessage ?: "Tiada sambungan"}",
-                fetchedAtUtcMs = now
             )
+            return@withContext MarketFetchResult(parsed, null, now)
         }
+
+        // Tier 3: Room cached snapshots (marked honestly via evaluateTickerFreshness -> STALE)
+        val cached = db.marketSnapshotDao().getAllSnapshotsOnce().map { entity ->
+            val (base, quote) = splitPair(entity.pair)
+            val mid = ((entity.bidPrice + entity.askPrice) / 2.0).coerceAtLeast(1e-9)
+            val spreadBps = ((entity.askPrice - entity.bidPrice).coerceAtLeast(0.0) / mid) * 10_000.0
+            CanonicalTicker(
+                pair = entity.pair,
+                baseAsset = base,
+                quoteAsset = quote,
+                exchange = entity.exchange,
+                lastPrice = entity.lastPrice,
+                bidPrice = entity.bidPrice,
+                askPrice = entity.askPrice,
+                volume24hBase = entity.volume24h,
+                spreadBps = spreadBps,
+                eventTimestampUtcMs = entity.eventTimestampUtcMs,
+                receivedTimestampUtcMs = entity.receivedTimestampUtcMs,
+                status = "CACHED (${entity.status})",
+                qualityState = MarketDataQualityGate.evaluateTickerFreshness(entity.eventTimestampUtcMs, now)
+            )
+        }.sortedWith(compareByDescending<CanonicalTicker> { it.pair in topWatchlistSet }.thenBy { it.pair })
+
+        if (cached.isNotEmpty()) {
+            val msg = if (networkError != null) {
+                "Mod cache (STALE) — suapan langsung Luno gagal: $networkError"
+            } else {
+                "Mod cache (STALE) — API Luno memulangkan senarai kosong."
+            }
+            return@withContext MarketFetchResult(cached, msg, now)
+        }
+
+        val errMsg = if (networkError != null) {
+            "Suapan langsung Luno gagal: $networkError"
+        } else {
+            "API Luno tidak memulangkan pasangan aktif. Cuba Muat Semula sebentar lagi."
+        }
+        MarketFetchResult(
+            tickers = emptyList(),
+            errorMessage = errMsg,
+            fetchedAtUtcMs = now
+        )
     }
 
     suspend fun fetchPairDetails(
@@ -195,7 +272,7 @@ class LunoRepository(
             OrderBookSnapshot(
                 pair = pair,
                 exchange = "Luno",
-                timestampUtcMs = if (obDto.timestamp > 0) obDto.timestamp else now,
+                timestampUtcMs = normalizeEpochMs(obDto.timestamp, now),
                 bids = bids,
                 asks = asks,
                 spreadAbs = spreadAbs,
@@ -213,19 +290,52 @@ class LunoRepository(
             lunoApi.getTrades(pair).trades.take(40).mapNotNull {
                 val p = it.price.toDoubleOrNull() ?: return@mapNotNull null
                 val v = it.volume.toDoubleOrNull() ?: return@mapNotNull null
-                MarketTrade(it.sequence, it.timestamp, p, v, it.isBuy)
+                MarketTrade(it.sequence, normalizeEpochMs(it.timestamp, now), p, v, it.isBuy)
             }
         } catch (_: Exception) {
             emptyList()
         }
 
+        // 2b. Resolve spot ticker if bulk feed missed it (via /api/1/ticker or live OrderBook)
+        var effectiveTicker = ticker
+        if (effectiveTicker == null) {
+            effectiveTicker = try {
+                rateLimiter.acquire()
+                parseTickerDto(lunoApi.getTicker(pair), now, fallbackPair = pair)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (effectiveTicker == null && orderBook != null && orderBook.bids.isNotEmpty() && orderBook.asks.isNotEmpty()) {
+            val bestBid = orderBook.bids.first().price
+            val bestAsk = orderBook.asks.first().price
+            val lastObs = trades.firstOrNull()?.price ?: ((bestBid + bestAsk) / 2.0)
+            effectiveTicker = CanonicalTicker(
+                pair = pair,
+                baseAsset = base,
+                quoteAsset = quote,
+                exchange = "Luno (OrderBook)",
+                lastPrice = lastObs,
+                bidPrice = bestBid,
+                askPrice = bestAsk,
+                volume24hBase = 0.0,
+                spreadBps = orderBook.spreadBps,
+                eventTimestampUtcMs = orderBook.timestampUtcMs,
+                receivedTimestampUtcMs = now,
+                status = "ACTIVE",
+                qualityState = MarketDataQualityGate.evaluateTickerFreshness(orderBook.timestampUtcMs, now)
+            )
+        }
+
         // 3. Candles: Prefer Luno Exchange API if user entered read-only Luno credentials, else public OHLCV
         val lunoKey = keyStoreManager.getSecret("luno_ro_key")
         val lunoSecret = keyStoreManager.getSecret("luno_ro_secret")
+        val hasLunoKeys = !lunoKey.isNullOrBlank() && !lunoSecret.isNullOrBlank()
         var rawCandles: List<OhlcvCandle> = emptyList()
         var sourceNote = ""
+        var lunoCandleErrorNote: String? = null
 
-        if (!lunoKey.isNullOrBlank() && !lunoSecret.isNullOrBlank()) {
+        if (hasLunoKeys) {
             try {
                 rateLimiter.acquire()
                 val creds = Base64.encodeToString("$lunoKey:$lunoSecret".toByteArray(), Base64.NO_WRAP)
@@ -237,20 +347,36 @@ class LunoRepository(
                     val l = c.low.toDoubleOrNull() ?: return@mapNotNull null
                     val cl = c.close.toDoubleOrNull() ?: return@mapNotNull null
                     val v = c.volume.toDoubleOrNull() ?: 0.0
-                    OhlcvCandle(c.timestamp, o, h, l, cl, v, isClosed = true, source = "Luno Exchange Candles", quoteCurrency = quote)
+                    OhlcvCandle(
+                        openTimeUtcMs = normalizeEpochMs(c.timestamp, now),
+                        open = o,
+                        high = h,
+                        low = l,
+                        close = cl,
+                        volume = v,
+                        isClosed = true,
+                        source = "Luno Exchange Candles",
+                        quoteCurrency = quote
+                    )
                 }
                 if (rawCandles.isNotEmpty()) {
                     sourceNote = "Luno Exchange API (Baca-Sahaja) • $pair"
+                } else {
+                    lunoCandleErrorNote = "Luno API memulangkan 0 lilin"
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 rawCandles = emptyList()
+                lunoCandleErrorNote = "Kunci Luno gagal (${e.localizedMessage ?: "HTTP"})"
             }
         }
 
         if (rawCandles.isEmpty()) {
             val fsym = if (base == "XBT") "BTC" else base
             val tsym = if (quote == "USDC") "USD" else quote
-            try {
+            val keyHint = lunoCandleErrorNote ?: "Luno baca-sahaja belum diisi"
+
+            // Try requested quote first (e.g. MYR)
+            val primaryItems = try {
                 val ccRes = publicApi.getCandles(
                     endpoint = timeframe.ccEndpoint,
                     fsym = fsym,
@@ -258,9 +384,42 @@ class LunoRepository(
                     limit = 120,
                     aggregate = timeframe.aggregate
                 )
-                val items = ccRes.data?.candles.orEmpty()
-                if (items.isNotEmpty()) {
-                    rawCandles = items.mapIndexed { idx, c ->
+                ccRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            if (primaryItems.isNotEmpty()) {
+                rawCandles = primaryItems.mapIndexed { idx, c ->
+                    OhlcvCandle(
+                        openTimeUtcMs = c.time * 1000L,
+                        open = c.open,
+                        high = c.high,
+                        low = c.low,
+                        close = c.close,
+                        volume = c.volumefrom,
+                        isClosed = idx < primaryItems.lastIndex,
+                        source = "CryptoCompare Public OHLCV",
+                        quoteCurrency = tsym
+                    )
+                }
+                sourceNote = "CryptoCompare OHLCV ($fsym/$tsym) • $keyHint"
+            } else if (tsym == "MYR") {
+                // Always fallback to USD benchmark if CryptoCompare has no data / Response:Error for MYR (very common on 1m/5m/15m/30m & alts)
+                val usdItems = try {
+                    val usdRes = publicApi.getCandles(
+                        endpoint = timeframe.ccEndpoint,
+                        fsym = fsym,
+                        tsym = "USD",
+                        limit = 120,
+                        aggregate = timeframe.aggregate
+                    )
+                    usdRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (usdItems.isNotEmpty()) {
+                    rawCandles = usdItems.mapIndexed { idx, c ->
                         OhlcvCandle(
                             openTimeUtcMs = c.time * 1000L,
                             open = c.open,
@@ -268,42 +427,12 @@ class LunoRepository(
                             low = c.low,
                             close = c.close,
                             volume = c.volumefrom,
-                            isClosed = idx < items.lastIndex,
-                            source = "CryptoCompare Public OHLCV",
-                            quoteCurrency = tsym
+                            isClosed = idx < usdItems.lastIndex,
+                            source = "CryptoCompare Public OHLCV (USD Benchmark)",
+                            quoteCurrency = "USD"
                         )
                     }
-                    sourceNote = "CryptoCompare OHLCV ($fsym/$tsym) • Luno baca-sahaja belum diisi"
-                }
-            } catch (_: Exception) {
-                // Fallback attempt in USD if MYR candle pair is sparse on public feed
-                if (tsym == "MYR") {
-                    try {
-                        val usdRes = publicApi.getCandles(
-                            endpoint = timeframe.ccEndpoint,
-                            fsym = fsym,
-                            tsym = "USD",
-                            limit = 120,
-                            aggregate = timeframe.aggregate
-                        )
-                        val items = usdRes.data?.candles.orEmpty()
-                        rawCandles = items.mapIndexed { idx, c ->
-                            OhlcvCandle(
-                                openTimeUtcMs = c.time * 1000L,
-                                open = c.open,
-                                high = c.high,
-                                low = c.low,
-                                close = c.close,
-                                volume = c.volumefrom,
-                                isClosed = idx < items.lastIndex,
-                                source = "CryptoCompare Public OHLCV (USD Benchmark)",
-                                quoteCurrency = "USD"
-                            )
-                        }
-                        sourceNote = "CryptoCompare ($fsym/USD Penanda Aras) — sebut harga berbeza daripada Luno MYR"
-                    } catch (_: Exception) {
-                        rawCandles = emptyList()
-                    }
+                    sourceNote = "CryptoCompare ($fsym/USD Penanda Aras) — sebut harga berbeza daripada Luno MYR"
                 }
             }
         }
@@ -312,14 +441,65 @@ class LunoRepository(
             sourceNote = "Tiada sumber OHLCV dapat dicapai buat masa ini."
         }
 
-        val (validCandles, audit) = MarketDataQualityGate.validateCandles(rawCandles, timeframe, ticker, now)
+        val (validCandles, audit) = MarketDataQualityGate.validateCandles(rawCandles, timeframe, effectiveTicker, now)
         PairDetailFetchResult(
             candles = validCandles,
             qualityAudit = audit,
             orderBook = orderBook,
             recentTrades = trades,
-            candleSourceNote = sourceNote
+            candleSourceNote = sourceNote,
+            resolvedTicker = if (ticker == null) effectiveTicker else null
         )
+    }
+
+    private fun parseTickerDto(
+        dto: LunoTickerDto,
+        now: Long,
+        fallbackPair: String? = null
+    ): CanonicalTicker? {
+        val rawPair = dto.pair.ifBlank { fallbackPair.orEmpty() }.trim().uppercase(Locale.US)
+        if (rawPair.isBlank()) return null
+        val parsedBid = dto.bid?.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val parsedAsk = dto.ask?.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val parsedLast = dto.lastTrade?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: when {
+                parsedBid != null && parsedAsk != null -> (parsedBid + parsedAsk) / 2.0
+                parsedBid != null -> parsedBid
+                parsedAsk != null -> parsedAsk
+                else -> null
+            } ?: return null
+
+        val bid = parsedBid ?: parsedLast
+        val ask = parsedAsk ?: parsedLast
+        val vol = dto.rolling24HourVolume?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val mid = ((bid + ask) / 2.0).coerceAtLeast(1e-9)
+        val spreadBps = ((ask - bid).coerceAtLeast(0.0) / mid) * 10_000.0
+        val (base, quote) = splitPair(rawPair)
+        val eventTs = normalizeEpochMs(dto.timestamp, now)
+
+        return CanonicalTicker(
+            pair = rawPair,
+            baseAsset = base,
+            quoteAsset = quote,
+            exchange = "Luno",
+            lastPrice = parsedLast,
+            bidPrice = bid,
+            askPrice = ask,
+            volume24hBase = vol,
+            spreadBps = spreadBps,
+            eventTimestampUtcMs = eventTs,
+            receivedTimestampUtcMs = now,
+            status = dto.status ?: "ACTIVE",
+            qualityState = MarketDataQualityGate.evaluateTickerFreshness(eventTs, now)
+        )
+    }
+
+    private fun normalizeEpochMs(rawTs: Long, nowMs: Long): Long {
+        return when {
+            rawTs <= 0L -> nowMs
+            rawTs < 10_000_000_000L -> rawTs * 1000L // Convert epoch seconds to ms if needed
+            else -> rawTs
+        }
     }
 
     suspend fun fetchAndSanitizeNews(): Pair<List<NewsItem>, String?> = withContext(Dispatchers.IO) {
@@ -661,6 +841,470 @@ class LunoRepository(
 
     suspend fun clearAuditLogs() {
         db.auditLogDao().clearLogs()
+    }
+
+    suspend fun discoverAndScanLunoMarket(
+        config: UserScanConfig,
+        existingTickers: List<CanonicalTicker>,
+        news: List<NewsItem>
+    ): CoinDiscoveryScanSummary = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val excluded = mutableListOf<ExcludedPairInfo>()
+
+        // Discover all live Luno spot pairs dynamically (fallback to existing tickers if bulk endpoint fails)
+        val rawDiscoveredTickers: List<CanonicalTicker> = try {
+            rateLimiter.acquire()
+            val response = lunoApi.getTickers()
+            val parsed = response.tickers.mapNotNull { dto ->
+                val rawPair = dto.pair.trim().uppercase()
+                val t = parseTickerDto(dto, now)
+                if (t == null && rawPair.isNotBlank()) {
+                    excluded.add(ExcludedPairInfo(rawPair, "Harga/status ticker tidak sah"))
+                }
+                t
+            }
+            if (parsed.isNotEmpty()) parsed else existingTickers
+        } catch (_: Exception) {
+            existingTickers
+        }
+
+        val tickerByPair = rawDiscoveredTickers.associateBy { it.pair.uppercase() }
+        val targetUniverse: List<CanonicalTicker>
+        val unsupportedRequested = mutableListOf<CoinDiscoveryAnalysis>()
+
+        if (config.selectedUniversePairs.isNotEmpty()) {
+            val chosen = mutableListOf<CanonicalTicker>()
+            for (req in config.selectedUniversePairs) {
+                val clean = req.trim().uppercase()
+                val found = tickerByPair[clean]
+                if (found != null) {
+                    chosen.add(found)
+                } else {
+                    val reason = "Pasangan $clean tidak disokong atau tidak aktif di Luno."
+                    excluded.add(ExcludedPairInfo(clean, reason))
+                    unsupportedRequested.add(CoinDiscoveryEngine.evaluateUnsupportedOrMissingPair(clean, config, reason))
+                }
+            }
+            targetUniverse = chosen
+        } else {
+            val activePairs = rawDiscoveredTickers.filter { t ->
+                val (ok, reason) = CoinDiscoveryEngine.isSupportedAndActivePair(t)
+                if (!ok) {
+                    excluded.add(ExcludedPairInfo(t.pair, reason ?: "Tidak aktif"))
+                }
+                ok
+            }
+            // Prioritize MYR pairs + user watchlist + XBTMYR benchmark, capped safely for rate limits
+            val watchSet = config.watchlistPairs.toSet()
+            targetUniverse = activePairs
+                .sortedWith(
+                    compareByDescending<CanonicalTicker> { it.pair == "XBTMYR" }
+                        .thenByDescending { it.pair in watchSet }
+                        .thenByDescending { it.pair.endsWith("MYR") }
+                        .thenByDescending { it.volume24hBase * it.lastPrice }
+                )
+                .take(14)
+        }
+
+        val semaphore = Semaphore(3)
+        val bundles = coroutineScope {
+            targetUniverse.map { ticker ->
+                async {
+                    semaphore.withPermit {
+                        val details = fetchPairDetails(ticker.pair, config.preferredTimeframe, ticker)
+                        PairScanBundle(
+                            ticker = details.resolvedTicker ?: ticker,
+                            candles = details.candles,
+                            orderBook = details.orderBook,
+                            candleSourceNote = details.candleSourceNote
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val btcTicker = tickerByPair["XBTMYR"] ?: tickerByPair["XBTUSDC"]
+        val btcBundle = bundles.find { it.ticker.pair == (btcTicker?.pair ?: "XBTMYR") }
+        val btcCandles = btcBundle?.candles ?: if (btcTicker != null) {
+            fetchPairDetails(btcTicker.pair, config.preferredTimeframe, btcTicker).candles
+        } else {
+            emptyList()
+        }
+
+        val priceMap = rawDiscoveredTickers.associate { it.pair.uppercase() to it.lastPrice }
+        evaluateExpiredPaperSignals(priceMap, config)
+        val historicalSignals = db.paperSignalDao().getAllSignalsOnce()
+
+        val baseSummary = CoinDiscoveryEngine.scanMarket(
+            bundles = bundles,
+            excludedPairsInput = excluded,
+            btcCandles = btcCandles,
+            news = news,
+            config = config,
+            historicalSignals = historicalSignals,
+            nowUtcMs = now
+        )
+
+        val generatedAlerts = CoinDiscoveryEngine.generateAlerts(baseSummary.analyses, now)
+        var newAlertsInserted = 0
+        for (alert in generatedAlerts) {
+            val rowId = db.scannerAlertDao().insertAlertIfNew(
+                ScannerAlertEntity(
+                    alertId = "ALT-" + UUID.randomUUID().toString().take(8).uppercase(),
+                    dedupKey = alert.dedupKey,
+                    pair = alert.pair,
+                    alertType = alert.alertType,
+                    severity = alert.severity,
+                    title = alert.title,
+                    message = alert.message,
+                    createdAtUtcMs = alert.createdAtUtcMs,
+                    isRead = false
+                )
+            )
+            if (rowId != -1L) newAlertsInserted++
+        }
+
+        val mergedAnalyses = (baseSummary.analyses + unsupportedRequested).sortedByDescending { it.rankScore }
+        val finalSummary = baseSummary.copy(
+            analyses = mergedAnalyses,
+            newAlertsCount = newAlertsInserted
+        )
+
+        logAudit(
+            category = "COIN_DISCOVERY",
+            provider = "LunoCoinDiscoveryEngine",
+            modelId = config.preferredTimeframe.label,
+            escalationTrigger = "USER_SCAN",
+            dataStatus = "${finalSummary.eligiblePairsCount}/${finalSummary.totalPairsSeen} ELIGIBLE",
+            latencyMs = System.currentTimeMillis() - now,
+            estimatedTokens = 0,
+            outputStatus = finalSummary.dailyReport.overallActionLabel,
+            summary = "Imbasan Luno: ${finalSummary.eligiblePairsCount} layak, ${finalSummary.excludedPairs.size} dikecualikan, $newAlertsInserted amaran baharu."
+        )
+
+        finalSummary
+    }
+
+    suspend fun recordImmutablePaperSignal(
+        analysis: CoinDiscoveryAnalysis,
+        config: UserScanConfig
+    ): Boolean {
+        val price = analysis.currentPrice ?: return false
+        val rr = analysis.estimatedNetRiskReward ?: return false
+        if (analysis.classification == CoinClassification.INSUFFICIENT_DATA) return false
+
+        val now = System.currentTimeMillis()
+        val signal = PaperSignalEntity(
+            signalId = "SIG-" + UUID.randomUUID().toString().take(8).uppercase(),
+            timestampUtcMs = now,
+            coin = analysis.coin,
+            pair = analysis.tradingPair,
+            classification = analysis.classification.name,
+            referencePrice = price,
+            horizonHours = analysis.forecastHorizonHours,
+            expiryAtUtcMs = now + analysis.forecastHorizonHours * 3600_000L,
+            targetPrice = rr.targetPrice,
+            invalidationPrice = rr.invalidationLevel,
+            validatedProbability = if (analysis.validatedProbability.isValidated) {
+                analysis.validatedProbability.outOfSampleWinRate
+            } else null,
+            setupScore = analysis.setupScore,
+            regime = analysis.regime.name,
+            supportingEvidence = analysis.supportingEvidence.take(3).joinToString(" | "),
+            outcomeStatus = "PENDING"
+        )
+        db.paperSignalDao().insertImmutableSignal(signal)
+        logAudit(
+            category = "PAPER_SIGNAL",
+            provider = "PaperSignalTracker",
+            modelId = config.preferredTimeframe.label,
+            escalationTrigger = "IMMUTABLE_RECORD",
+            dataStatus = analysis.dataStatus.label,
+            latencyMs = 0L,
+            estimatedTokens = 0,
+            outputStatus = "PENDING",
+            summary = "Signal kertas ${signal.signalId}: ${signal.pair} (${signal.classification}) tempoh ${signal.horizonHours}j."
+        )
+        return true
+    }
+
+    suspend fun evaluateExpiredPaperSignals(
+        currentPrices: Map<String, Double>,
+        config: UserScanConfig = UserScanConfig()
+    ): Int {
+        val now = System.currentTimeMillis()
+        val pending = db.paperSignalDao().getPendingSignals()
+        var evaluated = 0
+        val costBps = config.takerFeeBps * 2.0 + config.baseSlippageBps * 2.0 + 15.0
+        for (sig in pending) {
+            if (now >= sig.expiryAtUtcMs) {
+                val outcome = PerformanceAnalyticsEngine.evaluateSignal(
+                    signal = sig,
+                    currentPrice = currentPrices[sig.pair],
+                    roundTripCostBps = costBps
+                )
+                db.paperSignalDao().evaluatePendingSignal(
+                    id = sig.signalId,
+                    status = outcome.status,
+                    price = outcome.evaluatedPrice,
+                    evaluatedAt = now,
+                    netReturnPct = outcome.netReturnPctAfterCosts,
+                    brier = outcome.brierScore,
+                    logLoss = outcome.logLoss
+                )
+                evaluated++
+            }
+        }
+        return evaluated
+    }
+
+    suspend fun fetchQuantumDataBundle(
+        pair: String,
+        currentTickers: List<CanonicalTicker>
+    ): QuantumDataBundle = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val ticker = currentTickers.find { it.pair.equals(pair, ignoreCase = true) }
+        val baseDetails = fetchPairDetails(pair, ChartTimeframe.H1, ticker)
+        val effectiveTicker = baseDetails.resolvedTicker ?: ticker
+
+        val semaphore = Semaphore(3)
+        val otherHorizons = QuantumHorizon.entries.filter { it.sourceTimeframe != ChartTimeframe.H1 }
+
+        val horizonMap = coroutineScope {
+            val deferred = otherHorizons.map { horizon ->
+                async {
+                    semaphore.withPermit {
+                        horizon to fetchRawCandlesOnly(pair, horizon.sourceTimeframe, now)
+                    }
+                }
+            }
+            val btcPair = when {
+                pair.startsWith("XBT", true) -> null
+                currentTickers.any { it.pair == "XBTMYR" } -> "XBTMYR"
+                else -> "XBTMYR"
+            }
+            val crossPair = when {
+                pair.startsWith("ETH", true) -> "XBTMYR"
+                else -> "ETHMYR"
+            }
+            val btcDeferred = async {
+                semaphore.withPermit {
+                    if (btcPair != null) fetchRawCandlesOnly(btcPair, ChartTimeframe.H4, now) else emptyList()
+                }
+            }
+            val crossDeferred = async {
+                semaphore.withPermit {
+                    fetchRawCandlesOnly(crossPair, ChartTimeframe.H4, now)
+                }
+            }
+
+            val map = mutableMapOf<QuantumHorizon, List<OhlcvCandle>>()
+            map[QuantumHorizon.H4] = baseDetails.candles
+            deferred.awaitAll().forEach { (h, list) -> map[h] = list }
+
+            val btcList = btcDeferred.await().ifEmpty { map[QuantumHorizon.H24].orEmpty() }
+            val crossList = crossDeferred.await()
+
+            QuantumDataBundle(
+                ticker = effectiveTicker,
+                orderBook = baseDetails.orderBook,
+                recentTrades = baseDetails.recentTrades,
+                candlesByHorizon = map,
+                btcCandlesForCorrelation = btcList,
+                crossAssetCandles = crossList
+            )
+        }
+        horizonMap
+    }
+
+    private suspend fun fetchRawCandlesOnly(
+        pair: String,
+        timeframe: ChartTimeframe,
+        now: Long
+    ): List<OhlcvCandle> {
+        val (base, quote) = splitPair(pair)
+        val lunoKey = keyStoreManager.getSecret("luno_ro_key")
+        val lunoSecret = keyStoreManager.getSecret("luno_ro_secret")
+        if (!lunoKey.isNullOrBlank() && !lunoSecret.isNullOrBlank()) {
+            try {
+                rateLimiter.acquire()
+                val creds = Base64.encodeToString("$lunoKey:$lunoSecret".toByteArray(), Base64.NO_WRAP)
+                val since = now - (timeframe.lunoSeconds * 1000L * 120L)
+                val res = lunoApi.getCandles("Basic $creds", pair, since, timeframe.lunoSeconds)
+                val parsed = res.candles.mapNotNull { c ->
+                    val o = c.open.toDoubleOrNull() ?: return@mapNotNull null
+                    val h = c.high.toDoubleOrNull() ?: return@mapNotNull null
+                    val l = c.low.toDoubleOrNull() ?: return@mapNotNull null
+                    val cl = c.close.toDoubleOrNull() ?: return@mapNotNull null
+                    val v = c.volume.toDoubleOrNull() ?: 0.0
+                    OhlcvCandle(
+                        openTimeUtcMs = normalizeEpochMs(c.timestamp, now),
+                        open = o,
+                        high = h,
+                        low = l,
+                        close = cl,
+                        volume = v,
+                        isClosed = true,
+                        source = "Luno Exchange Candles",
+                        quoteCurrency = quote
+                    )
+                }
+                if (parsed.isNotEmpty()) return parsed
+            } catch (_: Exception) {
+                // Fall back to public OHLCV
+            }
+        }
+
+        val fsym = if (base == "XBT") "BTC" else base
+        val tsym = if (quote == "USDC") "USD" else quote
+        val primaryItems = try {
+            val ccRes = publicApi.getCandles(
+                endpoint = timeframe.ccEndpoint,
+                fsym = fsym,
+                tsym = tsym,
+                limit = 120,
+                aggregate = timeframe.aggregate
+            )
+            ccRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (primaryItems.isNotEmpty()) {
+            return primaryItems.mapIndexed { idx, c ->
+                OhlcvCandle(
+                    openTimeUtcMs = c.time * 1000L,
+                    open = c.open,
+                    high = c.high,
+                    low = c.low,
+                    close = c.close,
+                    volume = c.volumefrom,
+                    isClosed = idx < primaryItems.lastIndex,
+                    source = "CryptoCompare Public OHLCV",
+                    quoteCurrency = tsym
+                )
+            }
+        }
+
+        if (tsym == "MYR") {
+            val usdItems = try {
+                val usdRes = publicApi.getCandles(
+                    endpoint = timeframe.ccEndpoint,
+                    fsym = fsym,
+                    tsym = "USD",
+                    limit = 120,
+                    aggregate = timeframe.aggregate
+                )
+                usdRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (usdItems.isNotEmpty()) {
+                return usdItems.mapIndexed { idx, c ->
+                    OhlcvCandle(
+                        openTimeUtcMs = c.time * 1000L,
+                        open = c.open,
+                        high = c.high,
+                        low = c.low,
+                        close = c.close,
+                        volume = c.volumefrom,
+                        isClosed = idx < usdItems.lastIndex,
+                        source = "CryptoCompare Public OHLCV (USD Benchmark)",
+                        quoteCurrency = "USD"
+                    )
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    suspend fun saveImmutableQuantumHorizonForecasts(report: QuantumForecastReport): Int {
+        val refPrice = report.currentPrice?.takeIf { it > 0.0 } ?: return 0
+        val now = report.generatedAtUtcMs
+        var saved = 0
+        val ensembleLabel = buildString {
+            append(report.aiEnsemble.deepSeekDirection ?: "DS:N/A")
+            if (report.aiEnsemble.geminiInvoked) {
+                append("|GEM:${report.aiEnsemble.geminiDirection ?: "N/A"}")
+            }
+            if (report.aiEnsemble.modelsDisagree) {
+                append("|DISAGREE")
+            }
+        }
+        for (h in report.horizonForecasts) {
+            val dist = h.distribution ?: continue
+            val expiryMs = now + (h.horizon.durationHours * 3600_000.0).toLong()
+            val entity = QuantumForecastEntity(
+                quantumId = "QFC-" + UUID.randomUUID().toString().take(8).uppercase(),
+                timestampUtcMs = now,
+                pair = report.pair,
+                horizonCode = h.horizon.code,
+                expiryAtUtcMs = expiryMs,
+                referencePrice = refPrice,
+                pBullish = h.probabilities.directionalBullishPct / 100.0,
+                pBearish = h.probabilities.directionalBearishPct / 100.0,
+                pNeutral = h.probabilities.directionalNeutralPct / 100.0,
+                expectedPrice = dist.expectedPrice,
+                medianPrice = dist.medianPrice,
+                p10Price = dist.p10Price,
+                p90Price = dist.p90Price,
+                regime = h.regime.name,
+                calibrationStatus = h.probabilities.calibrationStatus.name,
+                actionDecision = h.actionDecision.name,
+                modelVersion = "Quantum-v1.0 ($ensembleLabel)",
+                dataSource = h.candleSource,
+                outcomeStatus = "PENDING"
+            )
+            db.quantumForecastDao().insertImmutableForecast(entity)
+            saved++
+        }
+        if (saved > 0) {
+            logAudit(
+                category = "QUANTUM_FORECAST",
+                provider = "QuantumForecastEngine",
+                modelId = "Quantum-v1.0",
+                escalationTrigger = if (report.aiEnsemble.geminiInvoked) "ENSEMBLE_DEEP" else "QUANT_STAGE1",
+                dataStatus = report.overallDecision.name,
+                latencyMs = 0L,
+                estimatedTokens = 0,
+                outputStatus = "IMMUTABLE_SAVED ($saved)",
+                summary = "$saved ramalan Quantum kekal (${report.pair}) disimpan sebelum hasil diketahui."
+            )
+        }
+        return saved
+    }
+
+    suspend fun evaluateExpiredQuantumForecasts(currentPrices: Map<String, Double>): Int {
+        val now = System.currentTimeMillis()
+        val pending = db.quantumForecastDao().getPendingQuantumForecasts()
+        var evaluated = 0
+        for (fc in pending) {
+            if (now >= fc.expiryAtUtcMs) {
+                val res = QuantumCalibrationAndDistributionEngine.evaluateForecastOutcome(
+                    forecast = fc,
+                    actualPrice = currentPrices[fc.pair.uppercase()]
+                )
+                db.quantumForecastDao().settlePendingForecast(
+                    id = fc.quantumId,
+                    outcomeStatus = res.outcomeStatus,
+                    actualPrice = res.actualPrice,
+                    evaluatedAt = now,
+                    brier = res.multiClassBrier,
+                    logLoss = res.multiClassLogLoss,
+                    absError = res.absError,
+                    squaredError = res.squaredError
+                )
+                evaluated++
+            }
+        }
+        return evaluated
+    }
+
+    suspend fun markAlertRead(alertId: String) {
+        db.scannerAlertDao().markAlertRead(alertId)
+    }
+
+    suspend fun markAllAlertsRead() {
+        db.scannerAlertDao().markAllRead()
     }
 
     private fun splitPair(pair: String): Pair<String, String> {

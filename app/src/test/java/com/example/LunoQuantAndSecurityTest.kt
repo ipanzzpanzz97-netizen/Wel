@@ -111,4 +111,19 @@ class LunoQuantAndSecurityTest {
         assertFalse(redacted.contains("sk-abcdef"))
         assertFalse(redacted.contains("xyz123token"))
     }
+
+    @Test
+    fun minuteTimeframes_validateFreshnessAndComputeIndicators() {
+        val now = System.currentTimeMillis()
+        listOf(ChartTimeframe.M1, ChartTimeframe.M5, ChartTimeframe.M15, ChartTimeframe.M30).forEach { tf ->
+            val stepMs = tf.lunoSeconds * 1000L
+            val candles = generateTrendCandles(40, stepMs = stepMs)
+            val (valid, audit) = MarketDataQualityGate.validateCandles(candles, tf, null, now)
+            assertEquals(40, valid.size)
+            assertEquals(DataQualityState.PASS, audit.overallState)
+            val snap = IndicatorEngine.analyze(valid, tf)
+            assertNotNull(snap)
+            assertNotNull(snap?.rsi14)
+        }
+    }
 }

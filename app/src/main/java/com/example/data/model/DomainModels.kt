@@ -255,7 +255,11 @@ data class AnalysisReport(
     val predictedDirection: String = "MENDATAR",
     val summaryShort: String = "",
     val targetPriceHint: Double? = null,
-    val invalidationPriceHint: Double? = null
+    val invalidationPriceHint: Double? = null,
+    val routineDirectionRaw: String? = null,
+    val geminiDirectionRaw: String? = null,
+    val routineSummaryRaw: String? = null,
+    val geminiSummaryRaw: String? = null
 )
 
 data class BacktestConfig(

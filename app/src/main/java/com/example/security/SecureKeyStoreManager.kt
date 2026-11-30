@@ -150,7 +150,7 @@ class SecureKeyStoreManager(context: Context) {
                         modelId = obj.optString("modelId"),
                         enabled = obj.optBoolean("enabled", true),
                         temperature = obj.optDouble("temperature", 0.2),
-                        maxTokens = obj.optInt("maxTokens", 1800),
+                        maxTokens = obj.optInt("maxTokens", 700),
                         timeoutSec = obj.optInt("timeoutSec", 45),
                         isRoutineDefault = obj.optBoolean("isRoutineDefault", false),
                         isDeepReviewer = obj.optBoolean("isDeepReviewer", false)
@@ -183,6 +183,67 @@ class SecureKeyStoreManager(context: Context) {
         )
     }
 
+    fun saveUserScanConfig(config: com.example.data.model.UserScanConfig) {
+        val obj = JSONObject().apply {
+            put("selectedUniversePairs", JSONArray(config.selectedUniversePairs))
+            put("preferredTimeframe", config.preferredTimeframe.name)
+            put("minLiquidityMyr", config.minLiquidityMyr)
+            put("maxAcceptableSpreadBps", config.maxAcceptableSpreadBps)
+            put("riskTolerance", config.riskTolerance.name)
+            put("forecastHorizonHours", config.forecastHorizonHours)
+            put("watchlistPairs", JSONArray(config.watchlistPairs))
+            put("scanFrequency", config.scanFrequency.name)
+            put("takerFeeBps", config.takerFeeBps)
+            put("baseSlippageBps", config.baseSlippageBps)
+        }
+        appPrefs.edit().putString(USER_SCAN_CONFIG_KEY, obj.toString()).commit()
+    }
+
+    fun loadUserScanConfig(): com.example.data.model.UserScanConfig {
+        val raw = appPrefs.getString(USER_SCAN_CONFIG_KEY, null)
+            ?: return com.example.data.model.UserScanConfig()
+        return try {
+            val obj = JSONObject(raw)
+            val universeArr = obj.optJSONArray("selectedUniversePairs")
+            val universeList = buildList {
+                if (universeArr != null) {
+                    for (i in 0 until universeArr.length()) {
+                        universeArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            val watchArr = obj.optJSONArray("watchlistPairs")
+            val watchList = buildList {
+                if (watchArr != null) {
+                    for (i in 0 until watchArr.length()) {
+                        watchArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            val tfName = obj.optString("preferredTimeframe", com.example.data.model.ChartTimeframe.H1.name)
+            val riskName = obj.optString("riskTolerance", com.example.data.model.ScanRiskTolerance.MODERATE.name)
+            val freqName = obj.optString("scanFrequency", com.example.data.model.ScanFrequency.MANUAL.name)
+
+            com.example.data.model.UserScanConfig(
+                selectedUniversePairs = universeList,
+                preferredTimeframe = com.example.data.model.ChartTimeframe.entries.find { it.name == tfName }
+                    ?: com.example.data.model.ChartTimeframe.H1,
+                minLiquidityMyr = obj.optDouble("minLiquidityMyr", 25_000.0).coerceAtLeast(0.0),
+                maxAcceptableSpreadBps = obj.optDouble("maxAcceptableSpreadBps", 60.0).coerceAtLeast(1.0),
+                riskTolerance = com.example.data.model.ScanRiskTolerance.entries.find { it.name == riskName }
+                    ?: com.example.data.model.ScanRiskTolerance.MODERATE,
+                forecastHorizonHours = obj.optInt("forecastHorizonHours", 24).coerceIn(1, 336),
+                watchlistPairs = if (watchArr != null) watchList else listOf("XBTMYR", "ETHMYR", "SOLMYR", "XRPMYR"),
+                scanFrequency = com.example.data.model.ScanFrequency.entries.find { it.name == freqName }
+                    ?: com.example.data.model.ScanFrequency.MANUAL,
+                takerFeeBps = obj.optDouble("takerFeeBps", 25.0).coerceAtLeast(0.0),
+                baseSlippageBps = obj.optDouble("baseSlippageBps", 15.0).coerceAtLeast(0.0)
+            )
+        } catch (_: Exception) {
+            com.example.data.model.UserScanConfig()
+        }
+    }
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "luno_ai_master_secret_key_v1"
@@ -192,6 +253,7 @@ class SecureKeyStoreManager(context: Context) {
         private const val KEY_PREFIX = "secret_"
         private const val RISK_ACK_KEY = "device_key_risk_acknowledged"
         private const val PROVIDERS_KEY = "providers_json_v1"
+        private const val USER_SCAN_CONFIG_KEY = "user_scan_config_v1"
         private const val PREF_LANG = "pref_lang"
         private const val PREF_DARK = "pref_dark"
         private const val PREF_TZ = "pref_tz"

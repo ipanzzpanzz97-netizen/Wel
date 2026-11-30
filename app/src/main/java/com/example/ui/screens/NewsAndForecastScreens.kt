@@ -21,11 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -68,7 +71,10 @@ import com.example.ui.viewmodel.HubSection
 import com.example.ui.viewmodel.LunoUiState
 
 private data class BentoHubEntry(
-    val section: HubSection,
+    val section: HubSection?,
+    val isAiChart: Boolean = false,
+    val isDiscovery: Boolean = false,
+    val isQuantum: Boolean = false,
     val code: String,
     val icon: ImageVector,
     val accent: Color,
@@ -81,13 +87,45 @@ private data class BentoHubEntry(
 fun HubMenuScreen(
     lang: AppLanguage,
     onNavigate: (HubSection) -> Unit,
+    onOpenAiChart: () -> Unit = {},
+    onOpenDiscovery: () -> Unit = {},
+    onOpenQuantum: () -> Unit = {},
     newsCount: Int = 0,
     forecastCount: Int = 0,
     positionCount: Int = 0,
     experimentCount: Int = 0,
-    logCount: Int = 0
+    logCount: Int = 0,
+    alertCount: Int = 0
 ) {
     val entries = listOf(
+        BentoHubEntry(
+            section = null,
+            isQuantum = true,
+            code = "02",
+            icon = Icons.Filled.AutoAwesome,
+            accent = IndigoAccent,
+            title = if (lang == AppLanguage.BM) "Quantum Forecast" else "Quantum Forecast",
+            subtitle = if (lang == AppLanguage.BM) "5-Horizon (15m–7d), P10–P90 & Brier" else "5-Horizon (15m–7d), P10–P90 & Brier"
+        ),
+        BentoHubEntry(
+            section = null,
+            isDiscovery = true,
+            code = "03",
+            icon = Icons.Filled.Radar,
+            accent = EmeraldVerified,
+            title = if (lang == AppLanguage.BM) "Radar & Penemuan" else "Coin Discovery",
+            subtitle = if (lang == AppLanguage.BM) "Imbas semua Luno, probabiliti 70% & R:R" else "Scan all Luno, 70% prob & R:R",
+            badge = if (alertCount > 0) "$alertCount" else null
+        ),
+        BentoHubEntry(
+            section = null,
+            isAiChart = true,
+            code = "04",
+            icon = Icons.Filled.Timeline,
+            accent = IndigoAccent,
+            title = if (lang == AppLanguage.BM) "Carta Jangkaan AI" else "AI Forecast Chart",
+            subtitle = if (lang == AppLanguage.BM) "Unjuran naik/turun & lilin 1m–1d" else "Up/down trajectory & 1m–1d chart"
+        ),
         BentoHubEntry(
             section = HubSection.NEWS,
             code = "05",
@@ -121,7 +159,7 @@ fun HubMenuScreen(
             icon = Icons.Filled.Settings,
             accent = IndigoAccent,
             title = if (lang == AppLanguage.BM) "Tetapan Model / API" else "Model / API Hub",
-            subtitle = if (lang == AppLanguage.BM) "DeepSeek, Gemini, tema & bahasa" else "DeepSeek, Gemini, theme & locale"
+            subtitle = if (lang == AppLanguage.BM) "DeepSeek, Custom API, Gemini & tema" else "DeepSeek, Custom API, Gemini & theme"
         ),
         BentoHubEntry(
             section = HubSection.DATA_SOURCES,
@@ -195,7 +233,14 @@ fun HubMenuScreen(
                 pair.forEach { entry ->
                     BentoHubTile(
                         entry = entry,
-                        onClick = { onNavigate(entry.section) },
+                        onClick = {
+                            when {
+                                entry.isQuantum -> onOpenQuantum()
+                                entry.isDiscovery -> onOpenDiscovery()
+                                entry.isAiChart -> onOpenAiChart()
+                                else -> entry.section?.let(onNavigate)
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -216,7 +261,7 @@ private fun BentoHubTile(
     Surface(
         modifier = modifier
             .clickable { onClick() }
-            .testTag("hub_tile_${entry.section.name}"),
+            .testTag("hub_tile_${entry.section?.name ?: when { entry.isQuantum -> "QUANTUM"; entry.isDiscovery -> "DISCOVERY"; else -> "AI_CHART" }}"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, entry.accent.copy(alpha = 0.35f)),

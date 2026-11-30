@@ -74,12 +74,14 @@ import com.example.ui.screens.AuditLogsScreen
 import com.example.ui.screens.ChartAnalysisScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DataSourcesScreen
+import com.example.ui.screens.DiscoveryScreen
 import com.example.ui.screens.ForecastHistoryScreen
 import com.example.ui.screens.HubMenuScreen
 import com.example.ui.screens.HubSubScreenScaffold
 import com.example.ui.screens.MarketsScreen
 import com.example.ui.screens.NewsScreen
 import com.example.ui.screens.PaperSimulationScreen
+import com.example.ui.screens.QuantumForecastScreen
 import com.example.ui.screens.ResearchLabScreen
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.LunoAiTheme
@@ -89,6 +91,8 @@ import com.example.ui.viewmodel.LunoAiViewModel
 object AppRoutes {
     const val DASHBOARD = "dashboard"
     const val MARKETS = "markets"
+    const val DISCOVERY = "discovery"
+    const val QUANTUM = "quantum"
     const val CHART = "chart"
     const val AI_CHART = "ai_chart"
     const val AI_RESEARCH = "ai_research"
@@ -121,6 +125,9 @@ fun LunoAiApp(
     val trades by viewModel.paperTrades.collectAsStateWithLifecycle()
     val experiments by viewModel.experiments.collectAsStateWithLifecycle()
     val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val paperSignals by viewModel.paperSignals.collectAsStateWithLifecycle()
+    val scannerAlerts by viewModel.scannerAlerts.collectAsStateWithLifecycle()
+    val quantumForecasts by viewModel.quantumForecasts.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -334,9 +341,14 @@ fun LunoAiApp(
                                         onSelectPair = { viewModel.selectPair(it) },
                                         onRefresh = { viewModel.refreshAllMarketData() },
                                         onOpenChart = { navigateTab(AppRoutes.CHART) },
+                                        onOpenAiChart = { navigateTab(AppRoutes.AI_CHART) },
                                         onOpenAiResearch = { navigateTab(AppRoutes.AI_RESEARCH) },
                                         onOpenNews = { openHubSection(HubSection.NEWS) },
-                                        onOpenForecasts = { openHubSection(HubSection.FORECASTS) }
+                                        onOpenForecasts = { openHubSection(HubSection.FORECASTS) },
+                                        onOpenPaperSim = { openHubSection(HubSection.PAPER_SIM) },
+                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) },
+                                        onOpenDiscovery = { navigateTab(AppRoutes.DISCOVERY) },
+                                        onOpenQuantum = { navigateTab(AppRoutes.QUANTUM) }
                                     )
                                 }
 
@@ -347,8 +359,52 @@ fun LunoAiApp(
                                             viewModel.selectPair(it)
                                             navigateTab(AppRoutes.CHART)
                                         },
-                                        onRefresh = { viewModel.refreshAllMarketData() }
+                                        onRefresh = { viewModel.refreshAllMarketData() },
+                                        onOpenDiscovery = { navigateTab(AppRoutes.DISCOVERY) }
                                     )
+                                }
+
+                                composable(AppRoutes.DISCOVERY) {
+                                    HubSubScreenScaffold(
+                                        title = if (state.language == AppLanguage.BM) "Radar & Penemuan Luno" else "Luno Coin Discovery",
+                                        onBack = { navController.popBackStack() }
+                                    ) {
+                                        DiscoveryScreen(
+                                            state = state,
+                                            paperSignals = paperSignals,
+                                            alerts = scannerAlerts,
+                                            performanceSummary = viewModel.getPerformanceDashboardSummary(paperSignals),
+                                            onSelectTab = { viewModel.setDiscoveryTab(it) },
+                                            onRunScan = { viewModel.runCoinDiscoveryScan() },
+                                            onSaveConfig = { viewModel.saveUserScanConfig(it) },
+                                            onToggleWatchlist = { viewModel.toggleWatchlistPair(it) },
+                                            onRecordPaperSignal = { viewModel.recordPaperSignalFromScan(it) },
+                                            onEvaluateSignalsNow = { viewModel.evaluatePaperSignalsNow() },
+                                            onMarkAlertRead = { viewModel.markScannerAlertRead(it) },
+                                            onMarkAllAlertsRead = { viewModel.markAllScannerAlertsRead() },
+                                            onSelectPairForChart = { pair ->
+                                                viewModel.selectPair(pair)
+                                                navigateTab(AppRoutes.CHART)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                composable(AppRoutes.QUANTUM) {
+                                    HubSubScreenScaffold(
+                                        title = if (state.language == AppLanguage.BM) "Enjin Ramalan Quantum" else "Quantum Forecast Engine",
+                                        onBack = { navController.popBackStack() }
+                                    ) {
+                                        QuantumForecastScreen(
+                                            state = state,
+                                            quantumRecords = quantumForecasts,
+                                            calibrationDashboard = viewModel.getQuantumCalibrationDashboard(quantumForecasts),
+                                            onSelectHorizon = { viewModel.selectQuantumHorizon(it) },
+                                            onRunQuantumForecast = { viewModel.runQuantumForecast() },
+                                            onSaveToLedger = { viewModel.saveCurrentQuantumForecastToLedger() },
+                                            onEvaluateExpired = { viewModel.evaluateQuantumForecastsNow() }
+                                        )
+                                    }
                                 }
 
                                 composable(AppRoutes.CHART) {
@@ -379,7 +435,9 @@ fun LunoAiApp(
                                             )
                                         },
                                         onOpenMarketChart = { navigateTab(AppRoutes.CHART) },
-                                        onOpenAiResearch = { navigateTab(AppRoutes.AI_RESEARCH) }
+                                        onOpenAiResearch = { navigateTab(AppRoutes.AI_RESEARCH) },
+                                        onOpenApiSettings = { openHubSection(HubSection.AI_SETTINGS) },
+                                        onOpenQuantum = { navigateTab(AppRoutes.QUANTUM) }
                                     )
                                 }
 
@@ -393,6 +451,7 @@ fun LunoAiApp(
                                         onRunRoutine = { q -> viewModel.runAiAnalysis(q, forceDeepReview = false) },
                                         onRunDeep = { q -> viewModel.runAiAnalysis(q, forceDeepReview = true) },
                                         onAnalyzeScreenshot = { uri, q -> viewModel.analyzeChartScreenshot(uri, q) },
+                                        onClearScreenshot = { viewModel.clearChartScreenshot() },
                                         onRegisterForecast = { dir, targetPct, invPct, hrs ->
                                             viewModel.registerForecastFromCurrentContext(dir, targetPct, invPct, hrs)
                                         }
@@ -410,11 +469,15 @@ fun LunoAiApp(
                                         HubSection.HUB_MENU -> HubMenuScreen(
                                             lang = state.language,
                                             onNavigate = { viewModel.setActiveHubSection(it) },
+                                            onOpenAiChart = { navigateTab(AppRoutes.AI_CHART) },
+                                            onOpenDiscovery = { navigateTab(AppRoutes.DISCOVERY) },
+                                            onOpenQuantum = { navigateTab(AppRoutes.QUANTUM) },
                                             newsCount = state.news.size,
                                             forecastCount = forecasts.size,
                                             positionCount = positions.size,
                                             experimentCount = experiments.size,
-                                            logCount = logs.size
+                                            logCount = logs.size,
+                                            alertCount = scannerAlerts.count { !it.isRead }
                                         )
 
                                         HubSection.NEWS -> HubSubScreenScaffold(

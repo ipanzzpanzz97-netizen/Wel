@@ -88,6 +88,7 @@ fun AiResearchScreen(
     onRunRoutine: (String) -> Unit,
     onRunDeep: (String) -> Unit,
     onAnalyzeScreenshot: (android.net.Uri, String) -> Unit = { _, _ -> },
+    onClearScreenshot: () -> Unit = {},
     onRegisterForecast: (String, Double, Double, Int) -> Unit
 ) {
     val lang = state.language
@@ -288,19 +289,37 @@ fun AiResearchScreen(
                 // Uploaded chart thumbnail preview (if attached)
                 state.uploadedChartPreview?.let { previewBmp ->
                     Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(130.dp)
-                    ) {
-                        Image(
-                            bitmap = previewBmp.asImageBitmap(),
-                            contentDescription = if (lang == AppLanguage.BM) "Imej carta dimuat naik" else "Uploaded chart image",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                        ) {
+                            Image(
+                                bitmap = previewBmp.asImageBitmap(),
+                                contentDescription = if (lang == AppLanguage.BM) "Imej carta dimuat naik" else "Uploaded chart image",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clickable { onClearScreenshot() }
+                        ) {
+                            Text(
+                                text = if (lang == AppLanguage.BM) "Buang" else "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralDanger,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
 
@@ -425,6 +444,18 @@ fun AiResearchScreen(
                         text = state.visionAnalysisText,
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (state.visionAnalysisText.contains("Tetapan", ignoreCase = true) ||
+                        state.visionAnalysisText.contains("API", ignoreCase = true) ||
+                        state.visionAnalysisText.contains("App Check", ignoreCase = true)
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenApiSettings,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(if (lang == AppLanguage.BM) "Buka Tetapan API" else "Open API Settings")
+                        }
+                    }
                 }
             }
         }

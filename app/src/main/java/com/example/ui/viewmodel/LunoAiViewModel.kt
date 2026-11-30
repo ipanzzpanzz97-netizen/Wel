@@ -14,7 +14,10 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.ExperimentEntity
 import com.example.data.local.ForecastEntity
 import com.example.data.local.PaperPositionEntity
+import com.example.data.local.PaperSignalEntity
 import com.example.data.local.PaperTradeEntity
+import com.example.data.local.QuantumForecastEntity
+import com.example.data.local.ScannerAlertEntity
 import com.example.data.model.AiProviderConfig
 import com.example.data.model.AiProviderType
 import com.example.data.model.AnalysisReport
@@ -23,6 +26,8 @@ import com.example.data.model.BacktestConfig
 import com.example.data.model.BacktestResult
 import com.example.data.model.CanonicalTicker
 import com.example.data.model.ChartTimeframe
+import com.example.data.model.CoinDiscoveryAnalysis
+import com.example.data.model.CoinDiscoveryScanSummary
 import com.example.data.model.DataQualityState
 import com.example.data.model.GeminiEscalationMode
 import com.example.data.model.IndicatorSnapshot
@@ -31,14 +36,22 @@ import com.example.data.model.NewsItem
 import com.example.data.model.OhlcvCandle
 import com.example.data.model.OperatingMode
 import com.example.data.model.OrderBookSnapshot
+import com.example.data.model.PerformanceDashboardSummary
+import com.example.data.model.QuantumCalibrationDashboard
+import com.example.data.model.QuantumForecastReport
+import com.example.data.model.QuantumHorizon
 import com.example.data.model.SetupScoreBreakdown
+import com.example.data.model.UserScanConfig
 import com.example.data.repository.LunoRepository
 import com.example.domain.analytics.BacktestEngine
 import com.example.domain.analytics.CalibrationSummary
 import com.example.domain.analytics.ForecastEvaluator
 import com.example.domain.analytics.IndicatorEngine
 import com.example.domain.analytics.SetupScoringEngine
+import com.example.domain.discovery.PerformanceAnalyticsEngine
 import com.example.domain.quality.QualityAuditReport
+import com.example.domain.quantum.QuantumCalibrationAndDistributionEngine
+import com.example.domain.quantum.QuantumForecastEngine
 import com.example.security.PersistedAppPreferences
 import com.example.security.PromptInjectionGuard
 import com.example.security.SecureKeyStoreManager
@@ -107,7 +120,16 @@ data class LunoUiState(
     val showBollingerOverlay: Boolean = false,
     val showZonesOverlay: Boolean = true,
     val secretRevision: Int = 0,
-    val lunoKeySaveStatus: String? = null
+    val lunoKeySaveStatus: String? = null,
+    val userScanConfig: UserScanConfig = UserScanConfig(),
+    val isScanningDiscovery: Boolean = false,
+    val discoveryScanSummary: CoinDiscoveryScanSummary? = null,
+    val discoveryStatusMessage: String? = null,
+    val activeDiscoveryTab: Int = 0,
+    val isRunningQuantum: Boolean = false,
+    val quantumReport: QuantumForecastReport? = null,
+    val quantumStatusMessage: String? = null,
+    val selectedQuantumHorizon: QuantumHorizon = QuantumHorizon.H4
 )
 
 fun defaultProviders(): List<AiProviderConfig> = listOf(
@@ -208,6 +230,15 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val paperSignals: StateFlow<List<PaperSignalEntity>> = repository.paperSignals
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val scannerAlerts: StateFlow<List<ScannerAlertEntity>> = repository.scannerAlerts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val quantumForecasts: StateFlow<List<QuantumForecastEntity>> = repository.quantumForecasts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init {
         refreshAllMarketData()
     }
@@ -215,12 +246,14 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadInitialUiState(): LunoUiState {
         val prefs = keyStoreManager.loadPreferences()
         val savedProviders = keyStoreManager.loadProviders(defaultProviders())
+        val savedScanConfig = keyStoreManager.loadUserScanConfig()
         return LunoUiState(
             language = prefs.language,
             darkTheme = prefs.darkTheme,
             timezoneId = prefs.timezoneId,
             escalationMode = prefs.escalationMode,
-            providers = savedProviders
+            providers = savedProviders,
+            userScanConfig = savedScanConfig
         )
     }
 
@@ -290,8 +323,9 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             val stats = repository.getRateLimiterStats()
 
             if (result.tickers.isNotEmpty()) {
-                val priceMap = result.tickers.associate { it.pair to it.lastPrice }
+                val priceMap = result.tickers.associate { it.pair.uppercase() to it.lastPrice }
                 repository.evaluateExpiredForecasts(priceMap)
+                repository.evaluateExpiredQuantumForecasts(priceMap)
             }
 
             _uiState.update { state ->
@@ -341,9 +375,16 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             val tokens = repository.getRateLimiterTokens()
             val stats = repository.getRateLimiterStats()
 
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val updatedTickers = if (details.resolvedTicker != null && state.tickers.none { it.pair == pair }) {
+                    (listOf(details.resolvedTicker) + state.tickers).distinctBy { it.pair }
+                } else {
+                    state.tickers
+                }
+                state.copy(
                     isLoadingDetails = false,
+                    tickers = updatedTickers,
+                    marketError = if (updatedTickers.isNotEmpty() && state.marketError?.contains("kosong") == true) null else state.marketError,
                     candles = details.candles,
                     candleSourceNote = details.candleSourceNote,
                     qualityAudit = details.qualityAudit,
@@ -477,7 +518,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                 bitmap = bitmap,
                 userQuestion = userQuestion,
                 languageCode = currentState.language.code,
-                preferredExternalProvider = if (!aiClient.isFirebaseAvailable()) activeRoutine else null,
+                preferredExternalProvider = activeRoutine,
                 fallbackExternalProviders = currentState.providers
             )
             repository.logAudit(
@@ -498,6 +539,10 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+    }
+
+    fun clearChartScreenshot() {
+        _uiState.update { it.copy(uploadedChartPreview = null, visionAnalysisText = null) }
     }
 
     private fun decodeBitmapSafely(uri: Uri): Bitmap? {
@@ -539,8 +584,13 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     fun registerForecastFromCurrentContext(direction: String, targetPct: Double, invalidationPct: Double, horizonHours: Int) {
         viewModelScope.launch {
             val state = _uiState.value
-            val ticker = state.tickers.find { it.pair == state.selectedPair } ?: return@launch
-            val ref = ticker.lastPrice
+            val ticker = state.tickers.find { it.pair == state.selectedPair }
+            val obMid = state.orderBook?.takeIf { it.pair == state.selectedPair && it.bids.isNotEmpty() && it.asks.isNotEmpty() }
+                ?.let { (it.bids.first().price + it.asks.first().price) / 2.0 }
+            val ref = ticker?.lastPrice
+                ?: obMid
+                ?: state.candles.lastOrNull()?.close
+                ?: return@launch
             val target = if (direction == "BULLISH") ref * (1.0 + targetPct / 100.0) else if (direction == "BEARISH") ref * (1.0 - targetPct / 100.0) else ref
             val invalid = if (direction == "BULLISH") ref * (1.0 - invalidationPct / 100.0) else ref * (1.0 + invalidationPct / 100.0)
             val modelLabel = state.latestReport?.let { "${it.routineModelUsed} / ${it.geminiModelUsed ?: "Tiada"}" } ?: "Enjin Deterministik"
@@ -573,23 +623,28 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val state = _uiState.value
             val ticker = state.tickers.find { it.pair == state.selectedPair }
-            if (ticker == null) {
+            val askPrice = ticker?.askPrice
+                ?: state.orderBook?.takeIf { it.pair == state.selectedPair }?.asks?.firstOrNull()?.price
+            if (askPrice == null || askPrice <= 0.0) {
                 _uiState.update { it.copy(paperActionMessage = "Harga langsung tiada untuk simulasi.") }
                 return@launch
             }
-            val (_, msg) = repository.executePaperBuy(state.selectedPair, amountMyr, ticker.askPrice)
+            val (_, msg) = repository.executePaperBuy(state.selectedPair, amountMyr, askPrice)
             _uiState.update { it.copy(paperActionMessage = msg) }
         }
     }
 
     fun paperSellAll(pair: String) {
         viewModelScope.launch {
-            val ticker = _uiState.value.tickers.find { it.pair == pair }
-            if (ticker == null) {
+            val state = _uiState.value
+            val ticker = state.tickers.find { it.pair == pair }
+            val bidPrice = ticker?.bidPrice
+                ?: state.orderBook?.takeIf { it.pair == pair }?.bids?.firstOrNull()?.price
+            if (bidPrice == null || bidPrice <= 0.0) {
                 _uiState.update { it.copy(paperActionMessage = "Harga bid langsung tiada untuk $pair.") }
                 return@launch
             }
-            val (_, msg) = repository.executePaperSellAll(pair, ticker.bidPrice)
+            val (_, msg) = repository.executePaperSellAll(pair, bidPrice)
             _uiState.update { it.copy(paperActionMessage = msg) }
         }
     }
@@ -845,4 +900,290 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             repository.clearAuditLogs()
         }
     }
+
+    fun setDiscoveryTab(tabIndex: Int) {
+        _uiState.update { it.copy(activeDiscoveryTab = tabIndex.coerceIn(0, 4)) }
+    }
+
+    fun saveUserScanConfig(config: UserScanConfig) {
+        keyStoreManager.saveUserScanConfig(config)
+        _uiState.update {
+            it.copy(
+                userScanConfig = config,
+                discoveryStatusMessage = if (it.language == AppLanguage.BM) {
+                    "Tetapan imbasan disimpan (tidak akan ditindih secara senyap)."
+                } else {
+                    "Scan preferences saved (preserved without silent overrides)."
+                }
+            )
+        }
+    }
+
+    fun toggleWatchlistPair(pair: String) {
+        val clean = pair.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.userScanConfig
+        val updatedList = if (clean in current.watchlistPairs) {
+            current.watchlistPairs - clean
+        } else {
+            current.watchlistPairs + clean
+        }
+        saveUserScanConfig(current.copy(watchlistPairs = updatedList))
+    }
+
+    fun runCoinDiscoveryScan() {
+        viewModelScope.launch {
+            val state = _uiState.value
+            _uiState.update {
+                it.copy(
+                    isScanningDiscovery = true,
+                    discoveryStatusMessage = if (it.language == AppLanguage.BM) {
+                        "Mengimbas semua pasangan spot Luno aktif & menentukur probabiliti..."
+                    } else {
+                        "Scanning all active Luno spot pairs & calibrating probabilities..."
+                    }
+                )
+            }
+            try {
+                val summary = repository.discoverAndScanLunoMarket(
+                    config = state.userScanConfig,
+                    existingTickers = state.tickers,
+                    news = state.news
+                )
+                val tokens = repository.getRateLimiterTokens()
+                val stats = repository.getRateLimiterStats()
+                _uiState.update {
+                    it.copy(
+                        isScanningDiscovery = false,
+                        discoveryScanSummary = summary,
+                        rateLimiterTokens = tokens,
+                        rateLimiterStats = stats,
+                        discoveryStatusMessage = if (it.language == AppLanguage.BM) {
+                            "Imbasan selesai: ${summary.eligiblePairsCount} layak, ${summary.excludedPairs.size} dikecualikan, ${summary.newAlertsCount} amaran baharu."
+                        } else {
+                            "Scan complete: ${summary.eligiblePairsCount} eligible, ${summary.excludedPairs.size} excluded, ${summary.newAlertsCount} new alerts."
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isScanningDiscovery = false,
+                        discoveryStatusMessage = "Imbasan gagal: ${e.localizedMessage ?: "Ralat rangkaian"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun recordPaperSignalFromScan(analysis: CoinDiscoveryAnalysis) {
+        viewModelScope.launch {
+            val ok = repository.recordImmutablePaperSignal(analysis, _uiState.value.userScanConfig)
+            _uiState.update {
+                it.copy(
+                    discoveryStatusMessage = if (ok) {
+                        if (it.language == AppLanguage.BM) {
+                            "Signal kertas kekal untuk ${analysis.tradingPair} (${analysis.classification.labelEn}) direkodkan."
+                        } else {
+                            "Immutable paper signal recorded for ${analysis.tradingPair}."
+                        }
+                    } else {
+                        if (it.language == AppLanguage.BM) {
+                            "Tidak dapat merekod signal: data harga atau R:R tidak mencukupi."
+                        } else {
+                            "Cannot record signal: price or R:R data unavailable."
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun evaluatePaperSignalsNow() {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val priceMap = state.tickers.associate { it.pair.uppercase() to it.lastPrice }
+            val count = repository.evaluateExpiredPaperSignals(priceMap, state.userScanConfig)
+            _uiState.update {
+                it.copy(
+                    discoveryStatusMessage = if (it.language == AppLanguage.BM) {
+                        "$count signal kertas tamat tempoh dinilai secara kekal."
+                    } else {
+                        "$count expired paper signals permanently scored."
+                    }
+                )
+            }
+        }
+    }
+
+    fun getPerformanceDashboardSummary(signals: List<PaperSignalEntity>): PerformanceDashboardSummary =
+        PerformanceAnalyticsEngine.summarizeDashboard(signals)
+
+    fun markScannerAlertRead(alertId: String) {
+        viewModelScope.launch { repository.markAlertRead(alertId) }
+    }
+
+    fun markAllScannerAlertsRead() {
+        viewModelScope.launch { repository.markAllAlertsRead() }
+    }
+
+    fun selectQuantumHorizon(horizon: QuantumHorizon) {
+        _uiState.update { it.copy(selectedQuantumHorizon = horizon) }
+    }
+
+    fun runQuantumForecast(
+        pair: String = _uiState.value.selectedPair,
+        invokeDeepGemini: Boolean = true,
+        autoSaveLedger: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            _uiState.update {
+                it.copy(
+                    isRunningQuantum = true,
+                    quantumStatusMessage = if (it.language == AppLanguage.BM) {
+                        "Menjana ramalan kuantitatif 5-horizon (15m, 1h, 4h, 24h, 7d)..."
+                    } else {
+                        "Running 5-horizon quantitative forecast (15m, 1h, 4h, 24h, 7d)..."
+                    }
+                )
+            }
+
+            try {
+                if (state.tickers.isNotEmpty()) {
+                    val priceMap = state.tickers.associate { it.pair.uppercase() to it.lastPrice }
+                    repository.evaluateExpiredQuantumForecasts(priceMap)
+                }
+
+                val bundle = repository.fetchQuantumDataBundle(pair, state.tickers)
+                val h4Candles = bundle.candlesByHorizon[QuantumHorizon.H4].orEmpty()
+                val h4Indicators = IndicatorEngine.analyze(h4Candles, ChartTimeframe.H1)
+                val routineProvider = state.providers.find { it.isRoutineDefault && it.enabled }
+                val geminiProvider = state.providers.find { it.isDeepReviewer && it.providerType == AiProviderType.GEMINI_FIREBASE }
+                    ?: state.providers.first { it.providerType == AiProviderType.GEMINI_FIREBASE }
+
+                val h4Quality = bundle.ticker?.qualityState ?: DataQualityState.UNAVAILABLE
+                val routingOutcome = if (bundle.ticker != null && h4Indicators != null && h4Quality == DataQualityState.PASS) {
+                    val question = if (state.language == AppLanguage.BM) {
+                        "Nilai struktur arah, berita & risiko ekor untuk $pair merentas 15m hingga 7d. Kekalkan pandangan bebas anda."
+                    } else {
+                        "Assess direction, news spillover, and tail risk for $pair across 15m to 7d independently."
+                    }
+                    router.executeResearchPipeline(
+                        pair = pair,
+                        timeframe = ChartTimeframe.H1,
+                        mode = OperatingMode.DEEP_RESEARCH,
+                        language = state.language,
+                        userQuestion = question,
+                        ticker = bundle.ticker,
+                        indicators = h4Indicators,
+                        orderBook = bundle.orderBook,
+                        setupScore = state.setupScore,
+                        news = state.news,
+                        dataQuality = h4Quality,
+                        qualityNotes = emptyList(),
+                        routineProvider = routineProvider,
+                        geminiProvider = geminiProvider,
+                        escalationMode = if (invokeDeepGemini) state.escalationMode else GeminiEscalationMode.OFF,
+                        geminiCallsToday = state.geminiCallsToday,
+                        geminiDailyLimit = state.geminiDailyLimit,
+                        forceDeepReview = invokeDeepGemini
+                    )
+                } else null
+
+                val aiEnsemble = QuantumForecastEngine.buildEnsembleSummary(
+                    routineReport = routingOutcome?.report,
+                    geminiInvoked = routingOutcome?.geminiWasCalled == true,
+                    deepSeekOutput = routingOutcome?.report?.routineSummaryRaw,
+                    geminiOutput = routingOutcome?.report?.geminiSummaryRaw,
+                    deepSeekDir = routingOutcome?.report?.routineDirectionRaw,
+                    geminiDir = routingOutcome?.report?.geminiDirectionRaw
+                )
+
+                val report = withContext(Dispatchers.Default) {
+                    QuantumForecastEngine.generateForecastReport(
+                        pair = pair,
+                        ticker = bundle.ticker,
+                        candlesByHorizon = bundle.candlesByHorizon,
+                        btcCandlesForCorrelation = bundle.btcCandlesForCorrelation,
+                        crossAssetCandles = bundle.crossAssetCandles,
+                        orderBook = bundle.orderBook,
+                        recentTrades = bundle.recentTrades,
+                        news = state.news,
+                        aiEnsemble = aiEnsemble
+                    )
+                }
+
+                val savedCount = if (autoSaveLedger) {
+                    repository.saveImmutableQuantumHorizonForecasts(report)
+                } else 0
+
+                val tokens = repository.getRateLimiterTokens()
+                val stats = repository.getRateLimiterStats()
+
+                _uiState.update {
+                    val updatedTickers = if (bundle.ticker != null && it.tickers.none { t -> t.pair == pair }) {
+                        (listOf(bundle.ticker) + it.tickers).distinctBy { t -> t.pair }
+                    } else {
+                        it.tickers
+                    }
+                    it.copy(
+                        isRunningQuantum = false,
+                        tickers = updatedTickers,
+                        quantumReport = report,
+                        rateLimiterTokens = tokens,
+                        rateLimiterStats = stats,
+                        geminiCallsToday = it.geminiCallsToday + if (routingOutcome?.geminiWasCalled == true) 1 else 0,
+                        quantumStatusMessage = if (it.language == AppLanguage.BM) {
+                            "Ramalan Quantum $pair siap (${report.overallDecision.labelBm})${if (savedCount > 0) " • $savedCount rekod kekal disimpan" else ""}."
+                        } else {
+                            "Quantum forecast ready for $pair (${report.overallDecision.labelEn})${if (savedCount > 0) " • $savedCount immutable records saved" else ""}."
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRunningQuantum = false,
+                        quantumStatusMessage = "Ramalan Quantum gagal: ${e.localizedMessage ?: "Ralat rangkaian"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveCurrentQuantumForecastToLedger() {
+        val report = _uiState.value.quantumReport ?: return
+        viewModelScope.launch {
+            val saved = repository.saveImmutableQuantumHorizonForecasts(report)
+            _uiState.update {
+                it.copy(
+                    quantumStatusMessage = if (saved > 0) {
+                        "$saved rekod ramalan Quantum (${report.pair}) disimpan secara kekal."
+                    } else {
+                        "Tiada julat taburan sah untuk disimpan ke lejar."
+                    }
+                )
+            }
+        }
+    }
+
+    fun evaluateQuantumForecastsNow() {
+        viewModelScope.launch {
+            val priceMap = _uiState.value.tickers.associate { it.pair.uppercase() to it.lastPrice }
+            val count = repository.evaluateExpiredQuantumForecasts(priceMap)
+            _uiState.update {
+                it.copy(
+                    quantumStatusMessage = if (it.language == AppLanguage.BM) {
+                        "$count ramalan Quantum tamat tempoh dinilai secara kekal."
+                    } else {
+                        "$count expired Quantum forecasts permanently evaluated."
+                    }
+                )
+            }
+        }
+    }
+
+    fun getQuantumCalibrationDashboard(records: List<QuantumForecastEntity>): QuantumCalibrationDashboard =
+        QuantumCalibrationAndDistributionEngine.summarizeCalibrationDashboard(records)
 }

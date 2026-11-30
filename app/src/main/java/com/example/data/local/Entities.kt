@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "market_snapshots")
@@ -93,3 +94,83 @@ data class AuditLogEntity(
     val outputStatus: String,
     val summary: String
 )
+
+/**
+ * Immutable Paper Signal Tracker record (GEN9.1 Sec 162).
+ */
+@Entity(tableName = "paper_signals")
+data class PaperSignalEntity(
+    @PrimaryKey val signalId: String,
+    val timestampUtcMs: Long,
+    val coin: String,
+    val pair: String,
+    val classification: String, // BUY_CANDIDATE, SELL_REDUCE_CANDIDATE, WATCHLIST, WAIT, etc.
+    val referencePrice: Double,
+    val horizonHours: Int,
+    val expiryAtUtcMs: Long,
+    val targetPrice: Double,
+    val invalidationPrice: Double,
+    val validatedProbability: Double?, // Null when [PROBABILITY NOT VALIDATED]
+    val setupScore: Double?,
+    val regime: String,
+    val supportingEvidence: String,
+    val outcomeStatus: String, // PENDING, HIT, MISSED, INVALIDATED, EXPIRED_UNAVAILABLE
+    val evaluatedPrice: Double? = null,
+    val evaluatedAtUtcMs: Long? = null,
+    val netReturnPctAfterCosts: Double? = null,
+    val brierScore: Double? = null,
+    val logLoss: Double? = null
+)
+
+/**
+ * Deduplicated Intelligent Scanner Alert record (GEN9.1 Sec 161).
+ */
+@Entity(
+    tableName = "scanner_alerts",
+    indices = [Index(value = ["dedupKey"], unique = true)]
+)
+data class ScannerAlertEntity(
+    @PrimaryKey val alertId: String,
+    val dedupKey: String,
+    val pair: String,
+    val alertType: String, // SR_APPROACH, BREAKOUT_CONFIRMED, BREAKDOWN_CONFIRMED, ABNORMAL_VOLUME, INVALIDATION, NEWS_CATALYST, RISK_DETERIORATION
+    val severity: String, // INFO, WARNING, CRITICAL
+    val title: String,
+    val message: String,
+    val createdAtUtcMs: Long,
+    val isRead: Boolean = false
+)
+
+/**
+ * Immutable Quantum Forecast Ledger record (Quantum Engine Sec 9).
+ * Stored BEFORE outcome is known and never modified retroactively after settlement.
+ */
+@Entity(tableName = "quantum_forecasts")
+data class QuantumForecastEntity(
+    @PrimaryKey val quantumId: String,
+    val timestampUtcMs: Long,
+    val pair: String,
+    val horizonCode: String, // 15m, 1h, 4h, 24h, 7d
+    val expiryAtUtcMs: Long,
+    val referencePrice: Double,
+    val pBullish: Double, // 0..1
+    val pBearish: Double, // 0..1
+    val pNeutral: Double, // 0..1
+    val expectedPrice: Double,
+    val medianPrice: Double,
+    val p10Price: Double,
+    val p90Price: Double,
+    val calibrationStatus: String, // CALIBRATED or UNCALIBRATED_ESTIMATE
+    val regime: String,
+    val modelVersion: String,
+    val dataSource: String,
+    val actionDecision: String, // TRADE, WATCH, NO_TRADE
+    val outcomeStatus: String = "PENDING", // PENDING, BULLISH, BEARISH, NEUTRAL, EXPIRED_UNAVAILABLE
+    val actualPrice: Double? = null,
+    val evaluatedAtUtcMs: Long? = null,
+    val multiClassBrier: Double? = null,
+    val multiClassLogLoss: Double? = null,
+    val absError: Double? = null,
+    val squaredError: Double? = null
+)
+
