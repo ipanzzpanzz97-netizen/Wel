@@ -176,20 +176,54 @@ fun AiProjectionChartScreen(
         ?: 0.0
 
     val reportForPair = state.latestReport?.takeIf { it.pair == state.selectedPair }
-
-    val direction = reportForPair?.predictedDirection ?: when (state.indicators?.regime) {
-        MarketRegime.TRENDING_UP -> "NAIK"
-        MarketRegime.TRENDING_DOWN -> "TURUN"
-        else -> "MENDATAR"
+    val quantumForPair = state.quantumReport?.takeIf { it.pair == state.selectedPair }
+    // Keep Intraday (15m/1h/4h) strictly decoupled from 24h/7d historical bias
+    val matchedQuantumHorizon = quantumForPair?.let { q ->
+        val mappedHorizon = when (state.selectedTimeframe) {
+            ChartTimeframe.M1, ChartTimeframe.M5, ChartTimeframe.M15 -> com.example.data.model.QuantumHorizon.M15
+            ChartTimeframe.M30, ChartTimeframe.H1 -> com.example.data.model.QuantumHorizon.H1
+            ChartTimeframe.H4 -> com.example.data.model.QuantumHorizon.H4
+            ChartTimeframe.D1 -> com.example.data.model.QuantumHorizon.H24
+        }
+        q.horizonForecasts.find { it.horizon == mappedHorizon }
     }
 
-    val targetPrice = reportForPair?.targetPriceHint ?: when (direction) {
+    val direction = when {
+        matchedQuantumHorizon != null -> {
+            val probs = matchedQuantumHorizon.probabilities
+            when {
+                probs.directionalBullishPct > probs.directionalBearishPct && probs.directionalBullishPct >= probs.directionalNeutralPct -> "NAIK"
+                probs.directionalBearishPct > probs.directionalBullishPct && probs.directionalBearishPct >= probs.directionalNeutralPct -> "TURUN"
+                else -> "MENDATAR"
+            }
+        }
+        reportForPair != null -> reportForPair.predictedDirection
+        else -> when (state.indicators?.regime) {
+            MarketRegime.TRENDING_UP -> "NAIK"
+            MarketRegime.TRENDING_DOWN -> "TURUN"
+            else -> "MENDATAR"
+        }
+    }
+
+    val targetPrice = matchedQuantumHorizon?.distribution?.let { dist ->
+        when (direction) {
+            "NAIK" -> dist.p75Price
+            "TURUN" -> dist.p25Price
+            else -> dist.medianPrice
+        }
+    } ?: reportForPair?.targetPriceHint ?: when (direction) {
         "NAIK" -> state.indicators?.resistanceZoneHigh ?: (currentPrice * 1.025)
         "TURUN" -> state.indicators?.supportZoneLow ?: (currentPrice * 0.975)
         else -> state.indicators?.resistanceZoneLow ?: (currentPrice * 1.01)
     }
 
-    val invalidationPrice = reportForPair?.invalidationPriceHint ?: when (direction) {
+    val invalidationPrice = matchedQuantumHorizon?.distribution?.let { dist ->
+        when (direction) {
+            "NAIK" -> minOf(state.indicators?.supportZoneLow ?: dist.p10Price, dist.p10Price)
+            "TURUN" -> maxOf(state.indicators?.resistanceZoneHigh ?: dist.p90Price, dist.p90Price)
+            else -> dist.p10Price
+        }
+    } ?: reportForPair?.invalidationPriceHint ?: when (direction) {
         "NAIK" -> state.indicators?.supportZoneLow ?: (currentPrice * 0.985)
         "TURUN" -> state.indicators?.resistanceZoneHigh ?: (currentPrice * 1.015)
         else -> state.indicators?.supportZoneLow ?: (currentPrice * 0.985)
@@ -240,10 +274,10 @@ fun AiProjectionChartScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (reportForPair != null) {
-                                "${reportForPair.routineModelUsed} · ${reportForPair.confidenceLabel}"
-                            } else {
-                                if (lang == AppLanguage.BM) "Pra-analisis teknikal (tekan Analisis AI untuk jangkaan AI)" else "Technical preview (tap Analyze for AI forecast)"
+                            text = when {
+                                matchedQuantumHorizon != null -> "Segerak Quantum (${matchedQuantumHorizon.horizon.code}) · ${matchedQuantumHorizon.actionDecision.name}"
+                                reportForPair != null -> "${reportForPair.routineModelUsed} · ${reportForPair.confidenceLabel}"
+                                else -> if (lang == AppLanguage.BM) "Pra-analisis teknikal (tekan Analisis AI untuk jangkaan AI)" else "Technical preview (tap Analyze for AI forecast)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

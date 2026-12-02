@@ -17,9 +17,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AuditLogEntity::class,
         PaperSignalEntity::class,
         ScannerAlertEntity::class,
-        QuantumForecastEntity::class
+        QuantumForecastEntity::class,
+        PointInTimeSnapshotEntity::class,
+        ModelGovernanceEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,6 +33,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun paperSignalDao(): PaperSignalDao
     abstract fun scannerAlertDao(): ScannerAlertDao
     abstract fun quantumForecastDao(): QuantumForecastDao
+    abstract fun pointInTimeSnapshotDao(): PointInTimeSnapshotDao
+    abstract fun modelGovernanceDao(): ModelGovernanceDao
 
     companion object {
         @Volatile
@@ -124,6 +128,50 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pit_snapshots` (
+                        `snapshotId` TEXT NOT NULL,
+                        `quantumReportId` TEXT NOT NULL,
+                        `pair` TEXT NOT NULL,
+                        `decisionTimeUtcMs` INTEGER NOT NULL,
+                        `tickerLastPrice` REAL,
+                        `tickerEventUtcMs` INTEGER,
+                        `orderBookSpreadBps` REAL,
+                        `candleCountsSummary` TEXT NOT NULL,
+                        `newsCountUsed` INTEGER NOT NULL,
+                        `lineageJson` TEXT NOT NULL,
+                        `inputHashSha256` TEXT NOT NULL,
+                        `systemHealth` TEXT NOT NULL,
+                        `deploymentMode` TEXT NOT NULL,
+                        PRIMARY KEY(`snapshotId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `model_governance` (
+                        `versionId` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `promptVersion` TEXT NOT NULL,
+                        `paramsSummary` TEXT NOT NULL,
+                        `changeReason` TEXT NOT NULL,
+                        `oosBrier` REAL,
+                        `oosReturnPct` REAL,
+                        `trialCountAtEval` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `rolledBackFromVersionId` TEXT,
+                        `createdAtUtcMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`versionId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -131,7 +179,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "luno_ai_research.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

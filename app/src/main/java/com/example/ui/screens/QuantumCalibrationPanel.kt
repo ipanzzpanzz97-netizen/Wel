@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.QuantumForecastEntity
 import com.example.data.model.AdvancedMarketFactors
@@ -34,6 +35,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.EvidenceTag
 import com.example.data.model.NewsIntelligenceReport
 import com.example.data.model.QuantumCalibrationDashboard
+import com.example.ui.components.EvidenceTagChip
 import com.example.ui.components.InstitutionalCard
 import com.example.ui.components.MetricStatPill
 import com.example.ui.components.SectionHeaderRow
@@ -82,31 +84,13 @@ fun QuantumAdvancedFactorsCard(
             )
             Spacer(Modifier.height(6.dp))
             factors.technicalObservations.forEach { claim ->
-                val tagColor = when (claim.tag) {
-                    EvidenceTag.OBSERVED -> EmeraldVerified
-                    EvidenceTag.INFERRED -> CyanInfo
-                    EvidenceTag.UNVERIFIED -> AmberWarning
-                    else -> CoralDanger
-                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Surface(
-                        color = tagColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, tagColor.copy(alpha = 0.4f)),
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = claim.tag.tag,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tagColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    EvidenceTagChip(tag = claim.tag)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = claim.text,
@@ -155,137 +139,148 @@ fun QuantumEnsembleAndNewsCard(
     newsIntel: NewsIntelligenceReport,
     lang: AppLanguage
 ) {
-    InstitutionalCard(
-        accentColor = if (ensemble.modelsDisagree) CoralDanger else CyanInfo,
-        elevated = true
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SectionHeaderRow(
-            title = if (lang == AppLanguage.BM) "Ensembel AI (DeepSeek + Gemini)" else "AI Ensemble (DeepSeek + Gemini)",
-            subtitle = if (ensemble.modelsDisagree) {
-                if (lang == AppLanguage.BM) "PERCANGGAHAN DIKESAN — TIADA PERSETUJUAN PAKSA" else "DISAGREEMENT PRESERVED"
-            } else {
-                if (lang == AppLanguage.BM) "Stage-1 Pemantauan + Stage-3 Semakan Mendalam" else "Stage-1 Monitoring + Stage-3 Deep Audit"
-            },
-            icon = Icons.Filled.Hub,
-            iconTint = if (ensemble.modelsDisagree) CoralDanger else CyanInfo
-        )
+        InstitutionalCard(
+            accentColor = if (ensemble.modelsDisagree) CoralDanger else CyanInfo,
+            elevated = true
+        ) {
+            SectionHeaderRow(
+                title = if (lang == AppLanguage.BM) "Ensembel AI (DeepSeek + Gemini)" else "AI Ensemble (DeepSeek + Gemini)",
+                subtitle = if (ensemble.modelsDisagree) {
+                    if (lang == AppLanguage.BM) "PERCANGGAHAN DIKESAN — TIADA PERSETUJUAN PAKSA" else "DISAGREEMENT PRESERVED"
+                } else {
+                    if (lang == AppLanguage.BM) "Stage-1 Pemantauan + Stage-3 Semakan Mendalam" else "Stage-1 Monitoring + Stage-3 Deep Audit"
+                },
+                icon = Icons.Filled.Hub,
+                iconTint = if (ensemble.modelsDisagree) CoralDanger else CyanInfo
+            )
 
-        if (ensemble.modelsDisagree && !ensemble.disagreementReason.isNullOrBlank()) {
+            if (ensemble.modelsDisagree && !ensemble.disagreementReason.isNullOrBlank()) {
+                Surface(
+                    color = CoralDanger.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = CoralDanger)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = ensemble.disagreementReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoralDanger,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
             Surface(
-                color = CoralDanger.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.45f)),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Warning, contentDescription = null, tint = CoralDanger)
-                    Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.padding(10.dp)) {
                     Text(
-                        text = ensemble.disagreementReason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger,
+                        text = "DeepSeek / Stage-1 (${ensemble.deepSeekDirection ?: "N/A"})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CyanInfo,
                         fontWeight = FontWeight.Bold
                     )
+                    Spacer(Modifier.height(3.dp))
+                    Text(ensemble.deepSeekSummary, style = MaterialTheme.typography.bodySmall)
                 }
             }
             Spacer(Modifier.height(8.dp))
-        }
-
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = "DeepSeek / Stage-1 (${ensemble.deepSeekDirection ?: "N/A"})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = CyanInfo,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(ensemble.deepSeekSummary, style = MaterialTheme.typography.bodySmall)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Gemini / Stage-3 (${ensemble.geminiDirection ?: if (ensemble.geminiInvoked) "DISAHKAN" else "TIDAK DIPANGGIL"})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = EmeraldVerified,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(ensemble.geminiSummary, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
+
+        InstitutionalCard(
+            accentColor = if (newsIntel.hasCriticalUnverifiedNews) AmberWarning else CyanInfo.copy(alpha = 0.6f)
         ) {
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = "Gemini / Stage-3 (${ensemble.geminiDirection ?: if (ensemble.geminiInvoked) "DISAHKAN" else "TIDAK DIPANGGIL"})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = EmeraldVerified,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(ensemble.geminiSummary, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-
-    Spacer(Modifier.height(12.dp))
-
-    InstitutionalCard(
-        accentColor = if (newsIntel.hasCriticalUnverifiedNews) AmberWarning else CyanInfo.copy(alpha = 0.6f)
-    ) {
-        SectionHeaderRow(
-            title = if (lang == AppLanguage.BM) "Perisikan Berita & Makro (Seksyen 6)" else "News & Macro Intelligence",
-            subtitle = newsIntel.macroSummary,
-            icon = Icons.Filled.Newspaper,
-            iconTint = if (newsIntel.hasCriticalUnverifiedNews) AmberWarning else CyanInfo
-        )
-        Text(
-            text = newsIntel.caveatNote,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        if (newsIntel.items.isEmpty()) {
-            Text(
-                text = "[UNAVAILABLE] Tiada item berita berkaitan dimuatkan.",
-                style = MaterialTheme.typography.bodySmall,
-                color = AmberWarning
+            SectionHeaderRow(
+                title = if (lang == AppLanguage.BM) "Perisikan Berita & Makro (Seksyen 6)" else "News & Macro Intelligence",
+                subtitle = newsIntel.macroSummary,
+                icon = Icons.Filled.Newspaper,
+                iconTint = if (newsIntel.hasCriticalUnverifiedNews) AmberWarning else CyanInfo
             )
-        } else {
-            newsIntel.items.take(5).forEach { item ->
-                val vColor = if (item.verificationTag == EvidenceTag.UNVERIFIED) AmberWarning else EmeraldVerified
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    border = BorderStroke(1.dp, vColor.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${item.categoryTag} • ${item.publisher}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${item.ageHours}j lalu • ${item.verificationTag.tag}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = vColor,
-                                fontWeight = FontWeight.Bold
-                            )
+            Text(
+                text = newsIntel.caveatNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            if (newsIntel.items.isEmpty()) {
+                Text(
+                    text = "[UNAVAILABLE] Tiada item berita berkaitan dimuatkan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AmberWarning
+                )
+            } else {
+                newsIntel.items.take(5).forEach { item ->
+                    val vColor = if (item.verificationTag == EvidenceTag.UNVERIFIED) AmberWarning else EmeraldVerified
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, vColor.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${item.categoryTag} • ${item.publisher}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${item.ageHours}j lalu",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                EvidenceTagChip(tag = item.verificationTag)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(item.headline, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(3.dp))
+                            Text(item.pricedInAssessment, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(item.impactOnBtcAndAlts, style = MaterialTheme.typography.labelSmall, color = CyanInfo)
                         }
-                        Spacer(Modifier.height(3.dp))
-                        Text(item.headline, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(3.dp))
-                        Text(item.pricedInAssessment, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(item.impactOnBtcAndAlts, style = MaterialTheme.typography.labelSmall, color = CyanInfo)
                     }
                 }
             }

@@ -13,9 +13,11 @@ import com.example.data.ai.UniversalAiClient
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.ExperimentEntity
 import com.example.data.local.ForecastEntity
+import com.example.data.local.ModelGovernanceEntity
 import com.example.data.local.PaperPositionEntity
 import com.example.data.local.PaperSignalEntity
 import com.example.data.local.PaperTradeEntity
+import com.example.data.local.PointInTimeSnapshotEntity
 import com.example.data.local.QuantumForecastEntity
 import com.example.data.local.ScannerAlertEntity
 import com.example.data.model.AiProviderConfig
@@ -37,6 +39,7 @@ import com.example.data.model.OhlcvCandle
 import com.example.data.model.OperatingMode
 import com.example.data.model.OrderBookSnapshot
 import com.example.data.model.PerformanceDashboardSummary
+import com.example.data.model.PrequentialMonitorSummary
 import com.example.data.model.QuantumCalibrationDashboard
 import com.example.data.model.QuantumForecastReport
 import com.example.data.model.QuantumHorizon
@@ -50,8 +53,10 @@ import com.example.domain.analytics.IndicatorEngine
 import com.example.domain.analytics.SetupScoringEngine
 import com.example.domain.discovery.PerformanceAnalyticsEngine
 import com.example.domain.quality.QualityAuditReport
+import com.example.domain.quantum.AdvancedMarketStructureEngine
 import com.example.domain.quantum.QuantumCalibrationAndDistributionEngine
 import com.example.domain.quantum.QuantumForecastEngine
+import com.example.domain.quantum.TailRiskAndGovernanceEngine
 import com.example.security.PersistedAppPreferences
 import com.example.security.PromptInjectionGuard
 import com.example.security.SecureKeyStoreManager
@@ -239,7 +244,14 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     val quantumForecasts: StateFlow<List<QuantumForecastEntity>> = repository.quantumForecasts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val pitSnapshots: StateFlow<List<PointInTimeSnapshotEntity>> = repository.pitSnapshots
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val modelGovernanceVersions: StateFlow<List<ModelGovernanceEntity>> = repository.modelGovernanceVersions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init {
+        viewModelScope.launch { repository.ensureDefaultChampionModel() }
         refreshAllMarketData()
     }
 
@@ -437,6 +449,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
             val geminiProvider = state.providers.find { it.isDeepReviewer && it.providerType == AiProviderType.GEMINI_FIREBASE }
                 ?: state.providers.first { it.providerType == AiProviderType.GEMINI_FIREBASE }
 
+            val quantBias = QuantumForecastEngine.classifyQuantitativeBias(state.indicators, null)
             val outcome = router.executeResearchPipeline(
                 pair = state.selectedPair,
                 timeframe = state.selectedTimeframe,
@@ -455,7 +468,8 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                 escalationMode = state.escalationMode,
                 geminiCallsToday = state.geminiCallsToday,
                 geminiDailyLimit = state.geminiDailyLimit,
-                forceDeepReview = forceDeepReview
+                forceDeepReview = forceDeepReview,
+                externalQuantBias = quantBias
             )
 
             repository.logAudit(
@@ -667,8 +681,9 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                 fastEma = fastEma,
                 slowEma = slowEma
             )
+            val totalTrials = experiments.value.size + 1
             val result = withContext(Dispatchers.Default) {
-                BacktestEngine.runWalkForward(state.candles, config)
+                BacktestEngine.runWalkForward(state.candles, config, totalTrialsEvaluated = totalTrials)
             }
             val status = when {
                 result.totalTrades < 3 -> "INSUFFICIENT_SAMPLE"
@@ -680,7 +695,7 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                     experimentId = result.experimentId,
                     pair = result.pair,
                     timeframe = result.timeframe.label,
-                    hypothesis = "EMA($fastEma)/EMA($slowEma) + penapis RSI<=65 luar sampel",
+                    hypothesis = "EMA($fastEma)/EMA($slowEma) + penapis RSI<=65 luar sampel (embargo ${config.embargoCandles} lilin, ujian #$totalTrials)",
                     parametersSummary = "Yuran ${feeBps.toInt()}bps, Gelinciran ${slippageBps.toInt()}bps, Pisahan ${(config.trainSplitRatio * 100).toInt()}%",
                     netReturnPct = result.netReturnPct,
                     buyHoldReturnPct = result.buyAndHoldReturnPct,
@@ -691,6 +706,16 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                     createdAtUtcMs = System.currentTimeMillis()
                 )
             )
+            if (status == "VALIDATED") {
+                repository.registerChallengerModel(
+                    versionId = "Challenger-${result.experimentId}",
+                    paramsSummary = "EMA($fastEma/$slowEma), Fee=${feeBps.toInt()}bps, Slip=${slippageBps.toInt()}bps, Embargo=${config.embargoCandles}",
+                    changeReason = "Ujian walk-forward ${result.pair} ${result.timeframe.label} (#$totalTrials)",
+                    oosBrier = null,
+                    oosReturnPct = result.netReturnPct,
+                    trialCount = totalTrials
+                )
+            }
             _uiState.update { it.copy(latestBacktest = result) }
         }
     }
@@ -1058,6 +1083,8 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                 val bundle = repository.fetchQuantumDataBundle(pair, state.tickers)
                 val h4Candles = bundle.candlesByHorizon[QuantumHorizon.H4].orEmpty()
                 val h4Indicators = IndicatorEngine.analyze(h4Candles, ChartTimeframe.H1)
+                val pocPrice = AdvancedMarketStructureEngine.computeVolumeProfilePocPrice(h4Candles)
+                val quantBias = QuantumForecastEngine.classifyQuantitativeBias(h4Indicators, pocPrice)
                 val routineProvider = state.providers.find { it.isRoutineDefault && it.enabled }
                 val geminiProvider = state.providers.find { it.isDeepReviewer && it.providerType == AiProviderType.GEMINI_FIREBASE }
                     ?: state.providers.first { it.providerType == AiProviderType.GEMINI_FIREBASE }
@@ -1087,7 +1114,8 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                         escalationMode = if (invokeDeepGemini) state.escalationMode else GeminiEscalationMode.OFF,
                         geminiCallsToday = state.geminiCallsToday,
                         geminiDailyLimit = state.geminiDailyLimit,
-                        forceDeepReview = invokeDeepGemini
+                        forceDeepReview = invokeDeepGemini,
+                        externalQuantBias = quantBias
                     )
                 } else null
 
@@ -1100,6 +1128,9 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                     geminiDir = routingOutcome?.report?.geminiDirectionRaw
                 )
 
+                val activeChampion = repository.ensureDefaultChampionModel()
+                val statsBefore = repository.getRateLimiterStats()
+
                 val report = withContext(Dispatchers.Default) {
                     QuantumForecastEngine.generateForecastReport(
                         pair = pair,
@@ -1110,10 +1141,15 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                         orderBook = bundle.orderBook,
                         recentTrades = bundle.recentTrades,
                         news = state.news,
-                        aiEnsemble = aiEnsemble
+                        aiEnsemble = aiEnsemble,
+                        experiments = experiments.value,
+                        quantumRecords = quantumForecasts.value,
+                        rateLimitThrottledCount = statsBefore.second,
+                        activeModelVersion = activeChampion.versionId
                     )
                 }
 
+                repository.savePointInTimeSnapshot(report)
                 val savedCount = if (autoSaveLedger) {
                     repository.saveImmutableQuantumHorizonForecasts(report)
                 } else 0
@@ -1135,9 +1171,9 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
                         rateLimiterStats = stats,
                         geminiCallsToday = it.geminiCallsToday + if (routingOutcome?.geminiWasCalled == true) 1 else 0,
                         quantumStatusMessage = if (it.language == AppLanguage.BM) {
-                            "Ramalan Quantum $pair siap (${report.overallDecision.labelBm})${if (savedCount > 0) " • $savedCount rekod kekal disimpan" else ""}."
+                            "Ramalan Quantum $pair siap (${report.overallDecision.labelBm} • ${report.systemHealth.labelBm})${if (savedCount > 0) " • $savedCount rekod & snapshot PIT disimpan" else ""}."
                         } else {
-                            "Quantum forecast ready for $pair (${report.overallDecision.labelEn})${if (savedCount > 0) " • $savedCount immutable records saved" else ""}."
+                            "Quantum forecast ready for $pair (${report.overallDecision.labelEn} • ${report.systemHealth.labelEn})${if (savedCount > 0) " • $savedCount records & PIT snapshot saved" else ""}."
                         }
                     )
                 }
@@ -1155,11 +1191,12 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
     fun saveCurrentQuantumForecastToLedger() {
         val report = _uiState.value.quantumReport ?: return
         viewModelScope.launch {
+            repository.savePointInTimeSnapshot(report)
             val saved = repository.saveImmutableQuantumHorizonForecasts(report)
             _uiState.update {
                 it.copy(
                     quantumStatusMessage = if (saved > 0) {
-                        "$saved rekod ramalan Quantum (${report.pair}) disimpan secara kekal."
+                        "$saved rekod ramalan Quantum (${report.pair}) & snapshot PIT disimpan secara kekal."
                     } else {
                         "Tiada julat taburan sah untuk disimpan ke lejar."
                     }
@@ -1186,4 +1223,22 @@ class LunoAiViewModel(application: Application) : AndroidViewModel(application) 
 
     fun getQuantumCalibrationDashboard(records: List<QuantumForecastEntity>): QuantumCalibrationDashboard =
         QuantumCalibrationAndDistributionEngine.summarizeCalibrationDashboard(records)
+
+    fun getPrequentialMonitorSummary(records: List<QuantumForecastEntity>): PrequentialMonitorSummary =
+        TailRiskAndGovernanceEngine.summarizePrequentialMonitoring(records)
+
+    fun promoteChallengerModel(versionId: String) {
+        viewModelScope.launch {
+            val validatedCount = experiments.value.count { it.status == "VALIDATED" }
+            val (_, msg) = repository.promoteChallengerIfValid(versionId, validatedCount)
+            _uiState.update { it.copy(quantumStatusMessage = msg) }
+        }
+    }
+
+    fun rollbackChampionModel() {
+        viewModelScope.launch {
+            val (_, msg) = repository.rollbackActiveModel()
+            _uiState.update { it.copy(quantumStatusMessage = msg) }
+        }
+    }
 }

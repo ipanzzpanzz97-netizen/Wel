@@ -174,3 +174,43 @@ data class QuantumForecastEntity(
     val squaredError: Double? = null
 )
 
+/**
+ * GEN15 Section 1 & 11: Immutable Point-in-Time Snapshot & Data Lineage record
+ * allowing any forecast to be reconstructed from the exact inputs available at decision time.
+ */
+@Entity(tableName = "pit_snapshots")
+data class PointInTimeSnapshotEntity(
+    @PrimaryKey val snapshotId: String,
+    val quantumReportId: String,
+    val pair: String,
+    val decisionTimeUtcMs: Long,
+    val tickerLastPrice: Double?,
+    val tickerEventUtcMs: Long?,
+    val orderBookSpreadBps: Double?,
+    val candleCountsSummary: String,
+    val newsCountUsed: Int,
+    val lineageJson: String,
+    val inputHashSha256: String,
+    val systemHealth: String,
+    val deploymentMode: String
+)
+
+/**
+ * GEN15 Section 6: Model Governance & Version Control ledger
+ * Tracks champion/challenger model versions, prompt versions, parameters, change rationale, and rollback state.
+ */
+@Entity(tableName = "model_governance")
+data class ModelGovernanceEntity(
+    @PrimaryKey val versionId: String,
+    val modelName: String,
+    val role: String, // CHAMPION, CHALLENGER, ROLLED_BACK
+    val promptVersion: String,
+    val paramsSummary: String,
+    val changeReason: String,
+    val oosBrier: Double?,
+    val oosReturnPct: Double?,
+    val trialCountAtEval: Int,
+    val isActive: Boolean,
+    val rolledBackFromVersionId: String? = null,
+    val createdAtUtcMs: Long
+)

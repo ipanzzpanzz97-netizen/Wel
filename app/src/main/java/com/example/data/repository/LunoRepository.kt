@@ -7,9 +7,11 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.ExperimentEntity
 import com.example.data.local.ForecastEntity
 import com.example.data.local.MarketSnapshotEntity
+import com.example.data.local.ModelGovernanceEntity
 import com.example.data.local.PaperPositionEntity
 import com.example.data.local.PaperSignalEntity
 import com.example.data.local.PaperTradeEntity
+import com.example.data.local.PointInTimeSnapshotEntity
 import com.example.data.local.QuantumForecastEntity
 import com.example.data.local.ScannerAlertEntity
 import com.example.data.model.CanonicalTicker
@@ -126,6 +128,8 @@ class LunoRepository(
     val paperSignals: Flow<List<PaperSignalEntity>> = db.paperSignalDao().observeAllSignals()
     val scannerAlerts: Flow<List<ScannerAlertEntity>> = db.scannerAlertDao().observeAlerts()
     val quantumForecasts: Flow<List<QuantumForecastEntity>> = db.quantumForecastDao().observeAllQuantumForecasts()
+    val pitSnapshots: Flow<List<PointInTimeSnapshotEntity>> = db.pointInTimeSnapshotDao().observeSnapshots()
+    val modelGovernanceVersions: Flow<List<ModelGovernanceEntity>> = db.modelGovernanceDao().observeModelVersions()
 
     suspend fun getRateLimiterTokens(): Int = rateLimiter.availableTokensSnapshot()
     fun getRateLimiterStats(): Pair<Long, Long> = rateLimiter.totalRequests to rateLimiter.throttledRequests
@@ -339,7 +343,7 @@ class LunoRepository(
             try {
                 rateLimiter.acquire()
                 val creds = Base64.encodeToString("$lunoKey:$lunoSecret".toByteArray(), Base64.NO_WRAP)
-                val since = now - (timeframe.lunoSeconds * 1000L * 120L)
+                val since = now - (timeframe.lunoSeconds * 1000L * 400L)
                 val res = lunoApi.getCandles("Basic $creds", pair, since, timeframe.lunoSeconds)
                 rawCandles = res.candles.mapNotNull { c ->
                     val o = c.open.toDoubleOrNull() ?: return@mapNotNull null
@@ -381,7 +385,7 @@ class LunoRepository(
                     endpoint = timeframe.ccEndpoint,
                     fsym = fsym,
                     tsym = tsym,
-                    limit = 120,
+                    limit = 400,
                     aggregate = timeframe.aggregate
                 )
                 ccRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
@@ -411,7 +415,7 @@ class LunoRepository(
                         endpoint = timeframe.ccEndpoint,
                         fsym = fsym,
                         tsym = "USD",
-                        limit = 120,
+                        limit = 400,
                         aggregate = timeframe.aggregate
                     )
                     usdRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
@@ -1129,7 +1133,7 @@ class LunoRepository(
             try {
                 rateLimiter.acquire()
                 val creds = Base64.encodeToString("$lunoKey:$lunoSecret".toByteArray(), Base64.NO_WRAP)
-                val since = now - (timeframe.lunoSeconds * 1000L * 120L)
+                val since = now - (timeframe.lunoSeconds * 1000L * 400L)
                 val res = lunoApi.getCandles("Basic $creds", pair, since, timeframe.lunoSeconds)
                 val parsed = res.candles.mapNotNull { c ->
                     val o = c.open.toDoubleOrNull() ?: return@mapNotNull null
@@ -1162,7 +1166,7 @@ class LunoRepository(
                 endpoint = timeframe.ccEndpoint,
                 fsym = fsym,
                 tsym = tsym,
-                limit = 120,
+                limit = 400,
                 aggregate = timeframe.aggregate
             )
             ccRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
@@ -1191,7 +1195,7 @@ class LunoRepository(
                     endpoint = timeframe.ccEndpoint,
                     fsym = fsym,
                     tsym = "USD",
-                    limit = 120,
+                    limit = 400,
                     aggregate = timeframe.aggregate
                 )
                 usdRes.data?.candles.orEmpty().filter { it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 }
@@ -1297,6 +1301,129 @@ class LunoRepository(
             }
         }
         return evaluated
+    }
+
+    suspend fun savePointInTimeSnapshot(report: QuantumForecastReport) {
+        val candleSummary = report.horizonForecasts.joinToString(",") { "${it.horizon.code}:${it.candleCount}" }
+        val lineageSummary = report.dataLineage.joinToString(" | ") {
+            "${it.datasetName}[src=${it.source},lag=${it.lagMs ?: -1}ms,conflict=${it.conflictDetected}]"
+        }
+        val tickerLineage = report.dataLineage.firstOrNull()
+        val entity = PointInTimeSnapshotEntity(
+            snapshotId = "PIT-" + UUID.randomUUID().toString().take(8).uppercase(),
+            quantumReportId = report.reportId,
+            pair = report.pair,
+            decisionTimeUtcMs = report.generatedAtUtcMs,
+            tickerLastPrice = report.currentPrice,
+            tickerEventUtcMs = tickerLineage?.eventTimestampUtcMs,
+            orderBookSpreadBps = report.executionAudit?.simulatedSpreadBps,
+            candleCountsSummary = candleSummary,
+            newsCountUsed = report.newsIntel.items.size,
+            lineageJson = lineageSummary,
+            inputHashSha256 = report.inputHashSha256 ?: "",
+            systemHealth = report.systemHealth.name,
+            deploymentMode = report.deploymentGate?.mode?.name ?: "SHADOW_MODE"
+        )
+        db.pointInTimeSnapshotDao().insertImmutableSnapshot(entity)
+    }
+
+    suspend fun ensureDefaultChampionModel(): ModelGovernanceEntity {
+        val existing = db.modelGovernanceDao().getActiveChampion()
+        if (existing != null) return existing
+        val all = db.modelGovernanceDao().getAllVersionsOnce()
+        if (all.isNotEmpty()) {
+            val latest = all.first()
+            db.modelGovernanceDao().activateVersion(latest.versionId)
+            return latest.copy(isActive = true, role = "CHAMPION")
+        }
+        val baseline = ModelGovernanceEntity(
+            versionId = "Quantum-v1.5-GEN15",
+            modelName = "Quantum Institutional Engine",
+            role = "CHAMPION",
+            promptVersion = "GEN15-PIT-v1",
+            paramsSummary = "TempScale(n<50->1.55/1.85), Band=max(0.70%,0.5ATR), Fee=0.70%, StudentT(df=4)",
+            changeReason = "Konfigurasi asas institusi GEN15 dengan kalibrasi keselamatan.",
+            oosBrier = null,
+            oosReturnPct = null,
+            trialCountAtEval = 1,
+            isActive = true,
+            createdAtUtcMs = System.currentTimeMillis()
+        )
+        db.modelGovernanceDao().upsertModelVersion(baseline)
+        return baseline
+    }
+
+    suspend fun registerChallengerModel(
+        versionId: String,
+        paramsSummary: String,
+        changeReason: String,
+        oosBrier: Double?,
+        oosReturnPct: Double?,
+        trialCount: Int
+    ): ModelGovernanceEntity {
+        val challenger = ModelGovernanceEntity(
+            versionId = versionId,
+            modelName = "Quantum Challenger",
+            role = "CHALLENGER",
+            promptVersion = "GEN15-PIT-v1",
+            paramsSummary = paramsSummary,
+            changeReason = changeReason,
+            oosBrier = oosBrier,
+            oosReturnPct = oosReturnPct,
+            trialCountAtEval = trialCount,
+            isActive = false,
+            createdAtUtcMs = System.currentTimeMillis()
+        )
+        db.modelGovernanceDao().upsertModelVersion(challenger)
+        return challenger
+    }
+
+    suspend fun promoteChallengerIfValid(versionId: String, validatedBacktestCount: Int): Pair<Boolean, String> {
+        // Section 6: Forbid promoting a challenger on only a single backtest
+        if (validatedBacktestCount < 2) {
+            return false to "Promosi disekat (Seksyen 6): Memerlukan >= 2 ujian walk-forward/multi-aset yang lulus sebelum menukar Champion."
+        }
+        val all = db.modelGovernanceDao().getAllVersionsOnce()
+        val target = all.find { it.versionId == versionId } ?: return false to "Versi $versionId tidak ditemui."
+        db.modelGovernanceDao().deactivateAll()
+        db.modelGovernanceDao().activateVersion(target.versionId)
+        logAudit(
+            category = "MODEL_GOVERNANCE",
+            provider = "GovernanceEngine",
+            modelId = target.versionId,
+            escalationTrigger = "CHALLENGER_PROMOTION",
+            dataStatus = "PROMOTED",
+            latencyMs = 0L,
+            estimatedTokens = 0,
+            outputStatus = "CHAMPION_ACTIVE",
+            summary = "Model ${target.versionId} dinaikkan ke CHAMPION selepas $validatedBacktestCount ujian sah."
+        )
+        return true to "Model ${target.versionId} diaktifkan sebagai CHAMPION."
+    }
+
+    suspend fun rollbackActiveModel(): Pair<Boolean, String> {
+        val all = db.modelGovernanceDao().getAllVersionsOnce().sortedByDescending { it.createdAtUtcMs }
+        val active = all.firstOrNull { it.isActive }
+        val fallback = all.firstOrNull { !it.isActive && it.role != "ROLLED_BACK" }
+        if (active == null || fallback == null) {
+            return false to "Tiada versi terdahulu yang tersedia untuk rollback."
+        }
+        db.modelGovernanceDao().markRolledBack(active.versionId)
+        db.modelGovernanceDao().upsertModelVersion(
+            fallback.copy(isActive = true, role = "CHAMPION", rolledBackFromVersionId = active.versionId)
+        )
+        logAudit(
+            category = "MODEL_GOVERNANCE",
+            provider = "GovernanceEngine",
+            modelId = fallback.versionId,
+            escalationTrigger = "INSTANT_ROLLBACK",
+            dataStatus = "ROLLED_BACK",
+            latencyMs = 0L,
+            estimatedTokens = 0,
+            outputStatus = "ROLLBACK_OK",
+            summary = "Rollback serta-merta daripada ${active.versionId} kembali ke ${fallback.versionId}."
+        )
+        return true to "Rollback berjaya: ${active.versionId} -> ${fallback.versionId}."
     }
 
     suspend fun markAlertRead(alertId: String) {

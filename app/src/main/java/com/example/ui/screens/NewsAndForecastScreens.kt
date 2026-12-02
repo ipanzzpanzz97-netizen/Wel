@@ -363,12 +363,33 @@ fun HubSubScreenScaffold(
 @Composable
 fun NewsScreen(state: LunoUiState) {
     val lang = state.language
+    val baseCoin = state.selectedPair.removeSuffix("MYR").removeSuffix("USDC").removeSuffix("USDT")
+        .let { if (it == "XBT") "BTC" else it }
+    val assetKeywords = when (baseCoin.uppercase()) {
+        "SOL" -> listOf("solana", "sol")
+        "ETH" -> listOf("ethereum", "eth")
+        "BTC" -> listOf("bitcoin", "btc")
+        "XRP" -> listOf("ripple", "xrp")
+        else -> listOf(baseCoin.lowercase(), "luno")
+    }
+    val prioritizedNews = remember(state.news, state.selectedPair) {
+        val nowMs = System.currentTimeMillis()
+        state.news
+            .filter { it.publishedAtUtcMs <= nowMs }
+            .sortedWith(
+                compareByDescending<com.example.data.model.NewsItem> { item ->
+                    val txt = "${item.headline} ${item.summary}".lowercase()
+                    item.affectedAssets.any { it.equals(baseCoin, true) } || assetKeywords.any { txt.contains(it) }
+                }.thenByDescending { it.publishedAtUtcMs }
+            )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (state.news.isEmpty()) {
+        if (prioritizedNews.isEmpty()) {
             item {
                 InstitutionalCard(elevated = true) {
                     Text(
@@ -378,14 +399,14 @@ fun NewsScreen(state: LunoUiState) {
                 }
             }
         } else {
-            items(state.news, key = { it.id }) { item ->
+            items(prioritizedNews, key = { it.id }) { item ->
                 InstitutionalCard(
                     accentColor = if (item.injectionFlagged) CoralDanger else CyanInfo.copy(alpha = 0.5f),
                     elevated = item.injectionFlagged
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -397,13 +418,19 @@ fun NewsScreen(state: LunoUiState) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                             )
                         }
                         Text(
-                            text = LunoStrings.formatUtcOrLocal(item.publishedAtUtcMs, state.timezoneId),
+                            text = "• ${LunoStrings.formatUtcOrLocal(item.publishedAtUtcMs, state.timezoneId)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                     Spacer(Modifier.height(8.dp))

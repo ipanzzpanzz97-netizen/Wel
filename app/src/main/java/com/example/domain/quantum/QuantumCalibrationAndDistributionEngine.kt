@@ -24,7 +24,7 @@ import kotlin.math.sqrt
  */
 object QuantumCalibrationAndDistributionEngine {
 
-    private const val NEUTRAL_BAND_FRAC = 0.0045 // +/-0.45% neutral band around reference price
+    private const val NEUTRAL_BAND_FRAC = 0.0070 // Minimum +/-0.70% neutral band (Luno 0.70% fee awareness)
     const val DEFAULT_MIN_OOS_SAMPLES = 15
 
     fun estimateDistribution(
@@ -128,6 +128,11 @@ object QuantumCalibrationAndDistributionEngine {
         // Current regime direction key: +1 bullish bias, -1 bearish bias
         val curBias = if ((indicators.ema12 ?: 0.0) >= (indicators.ema26 ?: 0.0)) 1 else -1
 
+        val atrFrac = if (indicators.atr14 != null && indicators.latestClose > 0.0) {
+            (indicators.atr14 / indicators.latestClose) * 0.5
+        } else 0.0
+        val neutralBandFrac = max(NEUTRAL_BAND_FRAC, atrFrac)
+
         // 1. Fit empirical 3-class frequencies strictly on in-sample chronological fold [warmup .. split)
         var trainTotal = 0
         var trainBull = 0
@@ -146,8 +151,8 @@ object QuantumCalibrationAndDistributionEngine {
             val ret = (future - entry) / entry
             trainTotal++
             when {
-                ret > NEUTRAL_BAND_FRAC -> trainBull++
-                ret < -NEUTRAL_BAND_FRAC -> trainBear++
+                ret > neutralBandFrac -> trainBull++
+                ret < -neutralBandFrac -> trainBear++
                 else -> trainNeut++
             }
         }
@@ -172,7 +177,7 @@ object QuantumCalibrationAndDistributionEngine {
         var targetHitCount = 0
 
         val targetPctFrac = distribution?.let {
-            abs(it.expectedReturnPct / 100.0).coerceIn(0.005, 0.12)
+            abs(it.expectedReturnPct / 100.0).coerceIn(0.007, 0.12)
         } ?: 0.015
 
         for (i in split..maxStart) {
@@ -186,8 +191,8 @@ object QuantumCalibrationAndDistributionEngine {
             val future = closed[i + step].close
             val ret = (future - entry) / entry
             val actualClass = when {
-                ret > NEUTRAL_BAND_FRAC -> "BULLISH"
-                ret < -NEUTRAL_BAND_FRAC -> "BEARISH"
+                ret > neutralBandFrac -> "BULLISH"
+                ret < -neutralBandFrac -> "BEARISH"
                 else -> "NEUTRAL"
             }
 
@@ -215,14 +220,23 @@ object QuantumCalibrationAndDistributionEngine {
             if (hitTarget) targetHitCount++
         }
 
-        val (bullPct, bearPct, neutPct) = if (oosN > 0) {
-            // Blend in-sample prior + observed OOS posterior cleanly and normalize to 100.0
-            val b = ((predBull + (oosBullHits.toDouble() / oosN)) * 0.5) * 100.0
-            val r = ((predBear + (oosBearHits.toDouble() / oosN)) * 0.5) * 100.0
-            roundSumTo100(b, r)
-        } else {
-            roundSumTo100(predBull * 100.0, predBear * 100.0)
+        val rawBlendBull = if (oosN > 0) (predBull + (oosBullHits.toDouble() / oosN)) * 0.5 else predBull
+        val rawBlendBear = if (oosN > 0) (predBear + (oosBearHits.toDouble() / oosN)) * 0.5 else predBear
+        val rawBlendNeut = (1.0 - rawBlendBull - rawBlendBear).coerceAtLeast(0.01)
+
+        // GEN15 Temperature Scaling (T > 1.0) dampens overconfident >90% spikes on small samples (n < 50)
+        val temperature = when {
+            oosN < 25 -> 1.85
+            oosN < 50 -> 1.55
+            else -> 1.15
         }
+        val (scaledBull, scaledBear, _) = applyTemperatureScaling(
+            rawBlendBull,
+            rawBlendBear,
+            rawBlendNeut,
+            temperature
+        )
+        val (bullPct, bearPct, neutPct) = roundSumTo100(scaledBull * 100.0, scaledBear * 100.0)
 
         val brier = if (oosN > 0) brierSum / oosN else null
         val logLoss = if (oosN > 0) logLossSum / oosN else null
@@ -235,10 +249,10 @@ object QuantumCalibrationAndDistributionEngine {
             QuantumCalibrationStatus.UNCALIBRATED_ESTIMATE
         }
 
-        val note = if (isCalibrated) {
-            "Dikalibrasi luar sampel (n=$oosN, Brier=%.3f, LogLoss=%.3f).".format(brier, logLoss ?: 0.0)
-        } else {
-            "UNCALIBRATED ESTIMATE: Sampel luar sampel ($oosN < $minOosSampleSize) atau Brier belum stabil."
+        val note = when {
+            isCalibrated -> "Dikalibrasi luar sampel (n=$oosN >= $minOosSampleSize, T=${"%.2f".format(temperature)}, Brier=%.3f, LogLoss=%.3f).".format(brier, logLoss ?: 0.0)
+            oosN < minOosSampleSize -> "UNCALIBRATED ESTIMATE: Sampel luar sampel tidak mencukupi ($oosN < $minOosSampleSize; T=${"%.2f".format(temperature)})."
+            else -> "UNCALIBRATED ESTIMATE: Sampel memadai (n=$oosN >= $minOosSampleSize), namun skor Brier (%.3f > 0.66) belum stabil.".format(brier ?: 0.0)
         }
 
         return HorizonProbabilityBreakdown(
@@ -254,6 +268,20 @@ object QuantumCalibrationAndDistributionEngine {
             oosLogLoss = logLoss,
             calibrationNote = note
         )
+    }
+
+    fun applyTemperatureScaling(
+        pBull: Double,
+        pBear: Double,
+        pNeut: Double,
+        temperature: Double
+    ): Triple<Double, Double, Double> {
+        val invT = 1.0 / temperature.coerceAtLeast(1.0)
+        val sb = pBull.coerceIn(1e-4, 1.0).pow(invT)
+        val sr = pBear.coerceIn(1e-4, 1.0).pow(invT)
+        val sn = pNeut.coerceIn(1e-4, 1.0).pow(invT)
+        val total = (sb + sr + sn).coerceAtLeast(1e-9)
+        return Triple(sb / total, sr / total, sn / total)
     }
 
     fun roundSumTo100(rawBull: Double, rawBear: Double): Triple<Double, Double, Double> {

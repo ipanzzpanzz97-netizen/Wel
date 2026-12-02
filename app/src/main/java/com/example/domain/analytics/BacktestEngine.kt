@@ -18,7 +18,8 @@ object BacktestEngine {
 
     fun runWalkForward(
         rawCandles: List<OhlcvCandle>,
-        config: BacktestConfig
+        config: BacktestConfig,
+        totalTrialsEvaluated: Int = 1
     ): BacktestResult {
         val candles = rawCandles.filter { it.isClosed }.sortedBy { it.openTimeUtcMs }
         val expId = "EXP-" + UUID.randomUUID().toString().take(8).uppercase()
@@ -44,16 +45,22 @@ object BacktestEngine {
                 totalSlippagePaidMyr = 0.0,
                 passedOutOfSampleGate = false,
                 rejectionReason = "Sampel tidak mencukupi (${candles.size} lilin). Perlukan sekurang-kurangnya ${config.slowEma + 25} lilin.",
-                caveatNote = "Keputusan ditolak oleh pintu kualiti saiz sampel."
+                caveatNote = "Keputusan ditolak oleh pintu kualiti saiz sampel.",
+                embargoSkippedCandles = 0,
+                totalTrialsEvaluated = totalTrialsEvaluated
             )
         }
 
-        val splitIndex = (candles.size * config.trainSplitRatio).toInt().coerceIn(config.slowEma + 5, candles.size - 10)
+        val splitIndex = (candles.size * config.trainSplitRatio).toInt().coerceIn(config.slowEma + 5, candles.size - 12)
+        val embargo = config.embargoCandles.coerceIn(0, 20)
+        val testStartIndex = (splitIndex + embargo).coerceAtMost(candles.size - 8)
+        val embargoSkipped = (testStartIndex - splitIndex).coerceAtLeast(0)
+
         val closes = candles.map { it.close }
         val fastEmaSeries = IndicatorEngine.emaSeries(closes, config.fastEma)
         val slowEmaSeries = IndicatorEngine.emaSeries(closes, config.slowEma)
 
-        // Evaluate strictly on the untouched chronological OUT-OF-SAMPLE holdout [splitIndex .. end)
+        // Evaluate strictly on the untouched chronological OUT-OF-SAMPLE holdout after embargo [testStartIndex .. end)
         var cash = config.initialCapitalMyr
         var positionUnits = 0.0
         var entryPrice = 0.0
@@ -72,7 +79,7 @@ object BacktestEngine {
         val feeRate = config.feeBps / 10_000.0
         val slipRate = config.slippageBps / 10_000.0
 
-        for (i in splitIndex until candles.size - 1) {
+        for (i in testStartIndex until candles.size - 1) {
             val fast = fastEmaSeries.getOrNull(i) ?: Double.NaN
             val slow = slowEmaSeries.getOrNull(i) ?: Double.NaN
             val rsi = IndicatorEngine.rsi14(closes.subList(0, i + 1)) ?: 50.0
@@ -132,7 +139,7 @@ object BacktestEngine {
         val netReturnPct = ((finalEquity - config.initialCapitalMyr) / config.initialCapitalMyr) * 100.0
         val grossReturnPct = ((finalEquity + totalFees + totalSlippage - config.initialCapitalMyr) / config.initialCapitalMyr) * 100.0
 
-        val bnhStart = candles[splitIndex].open
+        val bnhStart = candles[testStartIndex].open
         val bnhEnd = candles.last().close
         val buyAndHoldPct = if (bnhStart > 0) ((bnhEnd - bnhStart) / bnhStart) * 100.0 else 0.0
 
@@ -153,7 +160,7 @@ object BacktestEngine {
             timeframe = config.timeframe,
             totalCandles = candles.size,
             trainCandles = splitIndex,
-            testCandles = candles.size - splitIndex,
+            testCandles = candles.size - testStartIndex,
             totalTrades = totalTrades,
             winCount = winCount,
             lossCount = lossCount,
@@ -167,7 +174,9 @@ object BacktestEngine {
             totalSlippagePaidMyr = totalSlippage,
             passedOutOfSampleGate = rejection == null,
             rejectionReason = rejection,
-            caveatNote = "Simulasi penyelidikan sahaja. Tiada kebocoran masa depan (eksekusi i+1 open). Penanda aras: Beli & Simpan."
+            caveatNote = "Simulasi penyelidikan (embargo $embargoSkipped lilin, percubaan #$totalTrialsEvaluated). Tiada kebocoran masa depan (eksekusi i+1 open).",
+            embargoSkippedCandles = embargoSkipped,
+            totalTrialsEvaluated = totalTrialsEvaluated
         )
     }
 

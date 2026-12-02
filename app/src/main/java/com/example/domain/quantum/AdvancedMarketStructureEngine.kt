@@ -61,17 +61,17 @@ object AdvancedMarketStructureEngine {
         val btcCorr = if (pair.startsWith("XBT") || pair.startsWith("BTC")) {
             "1.00 (Aset rujukan BTC)"
         } else {
-            computeReturnCorrelation(closed, btcCandles)?.let {
-                "%.2f (%s)".format(it, if (it > 0.6) "Korelasi positif tinggi" else if (it < -0.3) "Songsang" else "Sederhana/Rendah")
-            } ?: "$UNAVAILABLE (Sejarah padanan BTC tidak cukup)"
+            computeRolling4HReturnCorrelation(closed, btcCandles)?.let {
+                "%.2f (%s • 4J)".format(it, if (it > 0.6) "Korelasi positif tinggi" else if (it < -0.3) "Songsang" else "Sederhana/Rendah")
+            } ?: "$UNAVAILABLE (Sejarah padanan 4J BTC tidak cukup)"
         }
 
         val crossCorr = if (pair == crossAssetLabel) {
             "1.00 (Aset rujukan $crossAssetLabel)"
         } else {
-            computeReturnCorrelation(closed, crossAssetCandles)?.let {
-                "%.2f vs $crossAssetLabel".format(it)
-            } ?: "$UNAVAILABLE (Sejarah padanan $crossAssetLabel tidak cukup)"
+            computeRolling4HReturnCorrelation(closed, crossAssetCandles)?.let {
+                "%.2f vs $crossAssetLabel (4J)".format(it)
+            } ?: "$UNAVAILABLE (Sejarah padanan 4J $crossAssetLabel tidak cukup)"
         }
 
         val supportText = if (indicators?.supportZoneLow != null && indicators.supportZoneHigh != null) {
@@ -138,6 +138,7 @@ object AdvancedMarketStructureEngine {
     ): NewsIntelligenceReport {
         val baseCoin = pair.removeSuffix("MYR").removeSuffix("USDC").removeSuffix("USDT")
         val normalizedCoin = if (baseCoin == "XBT") "BTC" else baseCoin
+        val coinKeywords = assetKeywordsFor(normalizedCoin)
 
         if (news.isEmpty()) {
             return NewsIntelligenceReport(
@@ -148,8 +149,21 @@ object AdvancedMarketStructureEngine {
             )
         }
 
+        // Point-in-Time strict filter: prohibit future-dated news (publishedAtUtcMs > nowUtcMs)
+        val futureDroppedCount = news.count { it.publishedAtUtcMs > nowUtcMs }
+        val pitCleanNews = news
+            .filter { !it.injectionFlagged && it.publishedAtUtcMs <= nowUtcMs }
+            .sortedWith(
+                compareByDescending<NewsItem> { item ->
+                    val haystack = "${item.headline} ${item.summary}".lowercase()
+                    item.affectedAssets.any { it.equals(normalizedCoin, true) } ||
+                        coinKeywords.any { kw -> haystack.contains(kw) }
+                }.thenByDescending { it.publishedAtUtcMs }
+            )
+            .take(8)
+
         var unverifiedCritical = false
-        val assessed = news.filter { !it.injectionFlagged }.take(8).map { item ->
+        val assessed = pitCleanNews.map { item ->
             val txt = "${item.headline} ${item.summary}".lowercase()
             val ageHours = ((nowUtcMs - item.publishedAtUtcMs).coerceAtLeast(0L) / 3_600_000L)
 
@@ -182,7 +196,8 @@ object AdvancedMarketStructureEngine {
                 else -> "Pemangkin baharu (<8j) — semak tindak balas volum sebenar."
             }
 
-            val mentionsCoin = item.affectedAssets.any { it.equals(normalizedCoin, true) }
+            val mentionsCoin = item.affectedAssets.any { it.equals(normalizedCoin, true) } ||
+                coinKeywords.any { kw -> txt.contains(kw) }
             val impactDesc = when {
                 mentionsCoin -> "Berkaitan langsung dengan $normalizedCoin & limpahan sentimen pasaran."
                 item.affectedAssets.contains("BTC") -> "Mempengaruhi BTC terlebih dahulu; altcoin bertindak balas secara berperingkat."
@@ -202,15 +217,32 @@ object AdvancedMarketStructureEngine {
 
         val macroCount = assessed.count { it.categoryTag.contains("Makro") || it.categoryTag.contains("Regulasi") }
         val unverifiedCount = assessed.count { it.verificationTag == EvidenceTag.UNVERIFIED }
-        val macroSummary = "${assessed.size} berita ditapis ($macroCount makro/regulasi, $unverifiedCount [UNVERIFIED]). " +
+        val assetSpecificCount = assessed.count { it.impactOnBtcAndAlts.contains(normalizedCoin) }
+        val macroSummary = "${assessed.size} berita PIT ditapis ($assetSpecificCount khusus $normalizedCoin, $macroCount makro/regulasi, $unverifiedCount [BELUM DISAHKAN]). " +
             if (ticker != null) "Harga rujukan semasa ${ticker.pair}: ${"%,.2f".format(ticker.lastPrice)}." else ""
 
+        val pitNote = if (futureDroppedCount > 0) " [$futureDroppedCount berita masa hadapan disekat oleh kawalan PIT]." else ""
         return NewsIntelligenceReport(
             items = assessed,
             macroSummary = macroSummary,
             hasCriticalUnverifiedNews = unverifiedCritical,
-            caveatNote = "Peringatan: Sentimen berita positif tidak bermaksud harga pasti naik; sahkan dengan struktur harga dan volum."
+            caveatNote = "Peringatan: Sentimen berita positif tidak bermaksud harga pasti naik; sahkan dengan struktur harga dan volum.$pitNote"
         )
+    }
+
+    private fun assetKeywordsFor(coin: String): List<String> = when (coin.uppercase()) {
+        "BTC", "XBT" -> listOf("bitcoin", "btc", "luno")
+        "ETH" -> listOf("ethereum", "eth", "ether")
+        "SOL" -> listOf("solana", "sol")
+        "XRP" -> listOf("ripple", "xrp")
+        "ADA" -> listOf("cardano", "ada")
+        "LTC" -> listOf("litecoin", "ltc")
+        "BCH" -> listOf("bitcoin cash", "bch")
+        "AVAX" -> listOf("avalanche", "avax")
+        "DOT" -> listOf("polkadot", "dot")
+        "LINK" -> listOf("chainlink", "link")
+        "UNI" -> listOf("uniswap", "uni")
+        else -> listOf(coin.lowercase(), "luno")
     }
 
     private fun detectBosAndChoch(candles: List<OhlcvCandle>): Pair<String, String> {
@@ -269,6 +301,25 @@ object AdvancedMarketStructureEngine {
         return sweep to falseBreak
     }
 
+    fun computeVolumeProfilePocPrice(candles: List<OhlcvCandle>, bins: Int = 12): Double? {
+        val withVol = candles.filter { it.volume > 0.0 }
+        if (withVol.size < 10) return null
+        val minLow = withVol.minOf { it.low }
+        val maxHigh = withVol.maxOf { it.high }
+        val span = (maxHigh - minLow)
+        if (span <= 0.0) return null
+
+        val binVols = DoubleArray(bins)
+        val binSize = span / bins
+        for (c in withVol) {
+            val typical = (c.high + c.low + c.close) / 3.0
+            val idx = (((typical - minLow) / binSize).toInt()).coerceIn(0, bins - 1)
+            binVols[idx] += c.volume
+        }
+        val maxIdx = binVols.indices.maxByOrNull { binVols[it] } ?: return null
+        return minLow + (maxIdx + 0.5) * binSize
+    }
+
     private fun computeVolumeProfilePoc(candles: List<OhlcvCandle>, bins: Int = 12): String {
         val withVol = candles.filter { it.volume > 0.0 }
         if (withVol.size < 10) return "$UNAVAILABLE (Data volum tidak cukup)"
@@ -291,19 +342,56 @@ object AdvancedMarketStructureEngine {
         return "POC ~%,.2f (%.1f%% tumpuan volum)".format(pocPrice, sharePct)
     }
 
+    /**
+     * Resamples candles into 4-hour buckets (rolling 4H returns) so local thin 5m/15m Luno pairs
+     * with flat zero-trade bars do not falsely drive correlation toward zero.
+     */
+    fun computeRolling4HReturnCorrelation(seriesA: List<OhlcvCandle>, seriesB: List<OhlcvCandle>): Double? {
+        val h4A = aggregateTo4HBuckets(seriesA)
+        val h4B = aggregateTo4HBuckets(seriesB)
+        return computeReturnCorrelation(h4A, h4B) ?: computeReturnCorrelation(seriesA, seriesB)
+    }
+
+    private fun aggregateTo4HBuckets(candles: List<OhlcvCandle>): List<OhlcvCandle> {
+        val closed = candles.filter { it.isClosed && it.close > 0.0 }.sortedBy { it.openTimeUtcMs }
+        if (closed.size < 4) return closed
+        val stepMedian = (1 until closed.size).map { closed[it].openTimeUtcMs - closed[it - 1].openTimeUtcMs }
+            .sorted()
+            .let { it[it.size / 2] }
+        val bucketMs = 4L * 3_600_000L
+        // Already >= 4h candles
+        if (stepMedian >= bucketMs * 0.85) return closed
+
+        return closed.groupBy { it.openTimeUtcMs / bucketMs }
+            .toSortedMap()
+            .values
+            .map { group ->
+                OhlcvCandle(
+                    openTimeUtcMs = (group.first().openTimeUtcMs / bucketMs) * bucketMs,
+                    open = group.first().open,
+                    high = group.maxOf { it.high },
+                    low = group.minOf { it.low },
+                    close = group.last().close,
+                    volume = group.sumOf { it.volume },
+                    isClosed = true,
+                    source = group.last().source,
+                    quoteCurrency = group.last().quoteCurrency
+                )
+            }
+    }
+
     fun computeReturnCorrelation(seriesA: List<OhlcvCandle>, seriesB: List<OhlcvCandle>): Double? {
-        if (seriesA.size < 15 || seriesB.size < 15) return null
+        if (seriesA.size < 12 || seriesB.size < 12) return null
         val mapB = seriesB.associateBy { it.openTimeUtcMs }
         val paired = seriesA.mapNotNull { a ->
             val b = mapB[a.openTimeUtcMs] ?: return@mapNotNull null
             a.close to b.close
         }
-        val alignedPairs = if (paired.size >= 14) {
+        val alignedPairs = if (paired.size >= 12) {
             paired
         } else {
-            // If exact open timestamps differ across sources, align by trailing index length
             val n = minOf(seriesA.size, seriesB.size)
-            if (n < 14) return null
+            if (n < 12) return null
             seriesA.takeLast(n).zip(seriesB.takeLast(n)).map { it.first.close to it.second.close }
         }
 
@@ -315,8 +403,13 @@ object AdvancedMarketStructureEngine {
             val prevB = alignedPairs[i - 1].second
             val curB = alignedPairs[i].second
             if (prevA > 0 && curA > 0 && prevB > 0 && curB > 0) {
-                retA.add(ln(curA / prevA))
-                retB.add(ln(curB / prevB))
+                val rA = ln(curA / prevA)
+                val rB = ln(curB / prevB)
+                // Skip dual flat zero-trade bars if we still have plenty of active bars
+                if (abs(rA) > 1e-9 || abs(rB) > 1e-9) {
+                    retA.add(rA)
+                    retB.add(rB)
+                }
             }
         }
         if (retA.size < 10) return null

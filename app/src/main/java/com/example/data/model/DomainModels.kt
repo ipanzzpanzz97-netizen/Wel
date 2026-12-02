@@ -266,12 +266,13 @@ data class BacktestConfig(
     val pair: String,
     val timeframe: ChartTimeframe,
     val initialCapitalMyr: Double = 10_000.0,
-    val feeBps: Double = 25.0,
+    val feeBps: Double = 35.0,
     val slippageBps: Double = 15.0,
     val fastEma: Int = 12,
     val slowEma: Int = 26,
     val rsiBuyMax: Double = 65.0,
-    val trainSplitRatio: Double = 0.65
+    val trainSplitRatio: Double = 0.65,
+    val embargoCandles: Int = 4
 )
 
 data class BacktestResult(
@@ -294,5 +295,7 @@ data class BacktestResult(
     val totalSlippagePaidMyr: Double,
     val passedOutOfSampleGate: Boolean,
     val rejectionReason: String?,
-    val caveatNote: String
+    val caveatNote: String,
+    val embargoSkippedCandles: Int = 0,
+    val totalTrialsEvaluated: Int = 1
 )

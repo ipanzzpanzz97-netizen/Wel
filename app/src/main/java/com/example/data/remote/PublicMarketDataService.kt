@@ -57,7 +57,7 @@ interface PublicMarketDataService {
         @Path("endpoint") endpoint: String,
         @Query("fsym") fsym: String,
         @Query("tsym") tsym: String,
-        @Query("limit") limit: Int = 120,
+        @Query("limit") limit: Int = 400,
         @Query("aggregate") aggregate: Int = 1
     ): CryptoCompareHistoResponse
 

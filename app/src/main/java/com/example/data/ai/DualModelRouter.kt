@@ -57,7 +57,8 @@ class DualModelRouter(
         escalationMode: GeminiEscalationMode,
         geminiCallsToday: Int,
         geminiDailyLimit: Int,
-        forceDeepReview: Boolean
+        forceDeepReview: Boolean,
+        externalQuantBias: String? = null
     ): RoutingOutcome {
         val start = System.currentTimeMillis()
         val reportId = "RPT-" + UUID.randomUUID().toString().take(8).uppercase()
@@ -160,17 +161,33 @@ class DualModelRouter(
         if (routineJson?.optBoolean("escalationNeeded", false) == true) {
             triggers.add("Eskalasi Stage-1: ${routineJson.optString("escalationReason", "Konflik bukti")}")
         }
+        val stage1RawDir = routineJson?.optString("predictedDirection")?.trim()?.uppercase()
+            ?: when {
+                routineRawFallback?.contains("NAIK", ignoreCase = true) == true -> "BULLISH"
+                routineRawFallback?.contains("TURUN", ignoreCase = true) == true -> "BEARISH"
+                else -> null
+            }
+        val normStage1 = normalizeDirToken(stage1RawDir)
+        val normQuant = normalizeDirToken(externalQuantBias ?: indicators?.let {
+            if ((it.ema12 ?: 0.0) >= (it.ema26 ?: 0.0)) "BULLISH" else "BEARISH"
+        })
+        val hasStage1QuantConflict = normStage1 != null && normQuant != null &&
+            normStage1 != "NEUTRAL" && normQuant != "NEUTRAL" && normStage1 != normQuant
+        if (hasStage1QuantConflict) {
+            triggers.add("Konflik wajib Stage-1 ($normStage1) vs Quant ($normQuant) — Gemini Stage-3 Arbiter dipaksa")
+        }
         if (!routineSucceeded && escalationMode != GeminiEscalationMode.OFF) {
             triggers.add("Tiada Stage-1 aktif/berjaya — teruskan semakan Gemini jika tersedia")
         }
 
         val budgetAvailable = geminiCallsToday < geminiDailyLimit
-        val shouldEscalateToGemini = geminiReviewerActive && when (escalationMode) {
+        val mandatoryConflictOverride = hasStage1QuantConflict && firebaseAvailable && geminiProvider.enabled && budgetAvailable
+        val shouldEscalateToGemini = mandatoryConflictOverride || (geminiReviewerActive && when (escalationMode) {
             GeminiEscalationMode.OFF -> false
             GeminiEscalationMode.ALWAYS_DEEP -> (forceDeepReview || mode == OperatingMode.DEEP_RESEARCH) && budgetAvailable
             GeminiEscalationMode.RULE_BASED -> triggers.isNotEmpty() && budgetAvailable && (forceDeepReview || !routineSucceeded || triggers.any { !it.startsWith("Permintaan") })
             GeminiEscalationMode.USER_APPROVAL -> forceDeepReview && budgetAvailable
-        }
+        })
 
         // STAGE 3: Independent Gemini Adversarial Review
         var geminiJson: JSONObject? = null
@@ -548,6 +565,16 @@ class DualModelRouter(
         val arr = json.optJSONArray(key) ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             arr.optString(i).takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun normalizeDirToken(raw: String?): String? {
+        val up = raw?.trim()?.uppercase() ?: return null
+        return when {
+            up.contains("BULLISH_PULLBACK") || up.contains("NAIK") || up.contains("BULL") || up.contains("UP") -> "BULLISH"
+            up.contains("TURUN") || up.contains("BEAR") || up.contains("DOWN") -> "BEARISH"
+            up.contains("MENDATAR") || up.contains("NEUT") || up.contains("SIDE") -> "NEUTRAL"
+            else -> null
         }
     }
 }

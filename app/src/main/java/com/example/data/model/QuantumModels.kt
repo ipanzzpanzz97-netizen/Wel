@@ -140,7 +140,18 @@ data class QuantumForecastReport(
     val horizonForecasts: List<HorizonForecastResult>,
     val overallDecision: QuantumActionDecision,
     val overallNoTradeReasons: List<String>,
-    val zeroHallucinationAuditNote: String
+    val zeroHallucinationAuditNote: String,
+    val systemHealth: SystemOperatingHealth = SystemOperatingHealth.NORMAL,
+    val systemHealthReasons: List<String> = emptyList(),
+    val dataLineage: List<DataLineageRecord> = emptyList(),
+    val tailRisk: TailRiskReport? = null,
+    val executionAudit: ExecutionRealityAudit? = null,
+    val decisionUtility: DecisionUtilityComparison? = null,
+    val adversarialAudit: AdversarialAuditResult? = null,
+    val multipleTesting: MultipleTestingReport? = null,
+    val deploymentGate: DeploymentGateChecklist? = null,
+    val reproducibilityId: String? = null,
+    val inputHashSha256: String? = null
 )
 
 data class CalibrationBinPoint(

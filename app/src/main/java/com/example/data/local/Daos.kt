@@ -179,3 +179,38 @@ interface QuantumForecastDao {
     )
 }
 
+@Dao
+interface PointInTimeSnapshotDao {
+    @Query("SELECT * FROM pit_snapshots ORDER BY decisionTimeUtcMs DESC LIMIT 100")
+    fun observeSnapshots(): Flow<List<PointInTimeSnapshotEntity>>
+
+    @Query("SELECT * FROM pit_snapshots WHERE quantumReportId = :reportId LIMIT 1")
+    suspend fun getSnapshotForReport(reportId: String): PointInTimeSnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertImmutableSnapshot(snapshot: PointInTimeSnapshotEntity)
+}
+
+@Dao
+interface ModelGovernanceDao {
+    @Query("SELECT * FROM model_governance ORDER BY createdAtUtcMs DESC")
+    fun observeModelVersions(): Flow<List<ModelGovernanceEntity>>
+
+    @Query("SELECT * FROM model_governance ORDER BY createdAtUtcMs DESC")
+    suspend fun getAllVersionsOnce(): List<ModelGovernanceEntity>
+
+    @Query("SELECT * FROM model_governance WHERE isActive = 1 LIMIT 1")
+    suspend fun getActiveChampion(): ModelGovernanceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertModelVersion(entity: ModelGovernanceEntity)
+
+    @Query("UPDATE model_governance SET isActive = 0")
+    suspend fun deactivateAll()
+
+    @Query("UPDATE model_governance SET isActive = 1, role = 'CHAMPION' WHERE versionId = :versionId")
+    suspend fun activateVersion(versionId: String)
+
+    @Query("UPDATE model_governance SET isActive = 0, role = 'ROLLED_BACK' WHERE versionId = :versionId")
+    suspend fun markRolledBack(versionId: String)
+}

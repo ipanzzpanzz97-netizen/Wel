@@ -128,6 +128,8 @@ fun LunoAiApp(
     val paperSignals by viewModel.paperSignals.collectAsStateWithLifecycle()
     val scannerAlerts by viewModel.scannerAlerts.collectAsStateWithLifecycle()
     val quantumForecasts by viewModel.quantumForecasts.collectAsStateWithLifecycle()
+    val pitSnapshots by viewModel.pitSnapshots.collectAsStateWithLifecycle()
+    val modelVersions by viewModel.modelGovernanceVersions.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -399,10 +401,15 @@ fun LunoAiApp(
                                             state = state,
                                             quantumRecords = quantumForecasts,
                                             calibrationDashboard = viewModel.getQuantumCalibrationDashboard(quantumForecasts),
+                                            prequentialSummary = viewModel.getPrequentialMonitorSummary(quantumForecasts),
+                                            modelVersions = modelVersions,
+                                            pitSnapshots = pitSnapshots,
                                             onSelectHorizon = { viewModel.selectQuantumHorizon(it) },
                                             onRunQuantumForecast = { viewModel.runQuantumForecast() },
                                             onSaveToLedger = { viewModel.saveCurrentQuantumForecastToLedger() },
-                                            onEvaluateExpired = { viewModel.evaluateQuantumForecastsNow() }
+                                            onEvaluateExpired = { viewModel.evaluateQuantumForecastsNow() },
+                                            onPromoteChallenger = { viewModel.promoteChallengerModel(it) },
+                                            onRollbackModel = { viewModel.rollbackChampionModel() }
                                         )
                                     }
                                 }
