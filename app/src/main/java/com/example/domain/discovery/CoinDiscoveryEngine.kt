@@ -328,7 +328,7 @@ object CoinDiscoveryEngine {
         }
 
         // At this point indicators != null and candles >= 35
-        val atr = indicators!!.atr14 ?: (ticker.lastPrice * 0.015)
+        val atr = indicators.atr14 ?: (ticker.lastPrice * 0.015)
         val atrPct = (atr / ticker.lastPrice) * 100.0
 
         val detectedSignals = detectTechnicalSignals(validCandles, indicators)
